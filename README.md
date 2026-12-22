@@ -2,7 +2,14 @@
 
 > **省心托管 · AI 自动挑搭配 · 越用越懂你的本地 ComfyUI 共创画台与作品库**
 
-**知画（ArtSense）** 是一款专为本地 ComfyUI 打造的开源 AI 生图工作台与 **Antigravity 插件**（零外部 npm 依赖，纯 Node.js 原生运行）。  
+**知画（ArtSense）** 是一款专为本地 ComfyUI 打造的开源、**跨平台多 Agent 通用** AI 生图工作台与标准 **MCP 服务**（零外部 npm 依赖，纯 Node.js 原生运行）。
+
+它**不绑定某一个特定客户端**——你可以将它作为：
+- **独立网页画台**直接运行（零 Agent 依赖）；
+- **DSH Desktop** 生态工作台协同使用（与本机 `local-data` 互通）；
+- **Antigravity 插件**一键安装（10 个开箱即用工具）；
+- **Codex / Claude Code / Cursor / Cline / 任何支持标准 MCP（stdio）的 Agent** 的本地生图后端。
+
 你只需要用自然语言说出画面想法，其余的**底模选择、LoRA 权重搭配、工作流编排、安全护栏、局部精修、高清超分、作品归档与审美经验沉淀**全部交给「知画」自动完成。
 
 ---
@@ -14,10 +21,10 @@
    - 先只读规划（`studio_plan`，不占显存），确认后再提交 ComfyUI 异步出图，支持多图批次与中断任务核对。
 2. **会积累经验、越用越懂你的进化机制**
    - 你的每一次「采纳 / 保留 / 淘汰」都会被记录为项目级与全局级审美反馈：喜欢的组合自动复用，淘汰过的失败搭配自动避坑。
-   - **内置社区预置经验包（`presets/`）**：开箱自带 **92 张公开模型/LoRA 知识卡**（触发词与安全权重区间）、**99 条模型结构画像**、**SHA-256 架构指纹表**以及 **8 套标准通用工作流**。即使刚安装没有历史数据，也能直接享受老手级冷启动体验；随着你的使用，个人偏好会自然覆盖默认种子。
+   - **内置社区预置经验包（`presets/`）**：开箱自带 **92 张公开模型/LoRA 知识卡**（触发词与安全权重区间）、**99 条模型结构画像**、**11 条 SHA-256 架构指纹**以及 **8 套标准通用工作流**。即使刚安装没有历史数据，也能直接享受老手级冷启动体验；随着你的使用，个人偏好会自然覆盖默认种子。
 3. **零成本多模态局部改图 & 原生边缘柔化融合**
    - 支持精准的局部编辑与 ComfyUI 原生节点内羽化融合，修改不越界、无需额外安装复杂分割插件。
-   - 在 Antigravity 中可直接由主模型看图定位轮廓点集，调用 `studio_local_edit` 本地渲染羽化遮罩并提交修改，**无需额外支付第三方视觉 API 费用**。
+   - 在支持看图的任意多模态 Agent 中，可直接由主模型看图定位轮廓点集，调用 `studio_local_edit` 本地渲染羽化遮罩并提交修改，**无需额外支付第三方视觉 API 费用**。
 4. **整洁好逛的项目制作品库**
    - **按项目自动聚合**，优先选用你的**手动指定封面**或**成品拼图/总览对比图**作为项目封面，多图创作一目了然。
    - **自动过滤 AI 质检裁切图与临时检查图**，支持**隐藏已淘汰**、**项目重命名/合并**、**主题作品 / ComfyUI 输出 / 开发测试** 分类筛选，且保留完整参数溯源与一键复刻/续改。
@@ -26,7 +33,7 @@
 
 ## 页面功能介绍
 
-启动后在浏览器访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html` 即可进入五大核心页面：
+启动后在浏览器访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`（沿用历史兼容路由）即可进入五大核心页面：
 
 | 页面模块 | 核心能力说明 |
 | :--- | :--- |
@@ -38,9 +45,9 @@
 
 ---
 
-## Antigravity MCP 工具一览
+## 通用 MCP 工具一览（10 个）
 
-安装为 Antigravity 插件后，AI 助手自动获得以下 10 个本地工具：
+所有支持 MCP（stdio）的 Agent（Antigravity、Codex、Claude Code、Cursor 等）接入后均可调用以下工具：
 
 | 工具名 | 用途 |
 | :--- | :--- |
@@ -63,7 +70,17 @@
 - **Node.js 22.5+**（使用原生 `node:sqlite`，**零 `npm install` 依赖**）
 - **ComfyUI**（默认连接 `http://127.0.0.1:8188`，可通过环境变量 `COMFYUI_URL` 自定义）
 
-### 方式一：一键安装为 Antigravity 插件（推荐）
+### 方式一：独立网页运行（不依赖任何 Agent）
+
+```bash
+git clone https://github.com/wcwjdxt/ArtSense.git
+cd ArtSense
+node app/local.js --open
+```
+
+首次启动会自动将 `presets/` 中的社区预置工作流与模型知识卡导入 `app/local-data/`，并自动在浏览器打开画台。
+
+### 方式二：接入 Antigravity 插件（一键安装）
 
 ```bash
 git clone https://github.com/wcwjdxt/ArtSense.git
@@ -71,19 +88,35 @@ cd ArtSense
 node install-antigravity.mjs
 ```
 
-安装完成后重启或刷新 Antigravity，在插件管理页启用 **知画 · ArtSense**，即可直接在对话里说：
+安装完成后重启或刷新 Antigravity，在插件管理页启用 **知画 · ArtSense**，即可直接对 AI 说：
 - 「打开知画画台」
 - 「用知画帮我画一组雨夜赛博街拍，2:3 比例，先规划方案」
 - 「看看我的作品库有哪些项目」
 - 「把刚才那张图 2 倍超分放大」
 
-### 方式二：独立运行（不依赖 Antigravity）
+### 方式三：接入 DSH Desktop
 
-```bash
-node app/local.js --open
+- **共用数据与服务**：只要 DSH Desktop 或本画台任意一方正在监听 `127.0.0.1:18944`，另一方及 MCP Server 都会自动检测并直接复用，共用同一份 `local-data`、作品库与模型目录。
+- **独立使用**：未打开 DSH Desktop 时，在画台 **设置 → AI 角色与服务** 配置任意兼容 OpenAI 的 API（DeepSeek / Gemini / OpenRouter / 本地 Ollama）即可完整运行全部 5 个 AI 角色。
+
+### 方式四：接入其他 MCP Agent（Codex / Claude Code / Cursor / Cline 等）
+
+在任意支持标准 MCP（stdio）的客户端配置文件中添加以下服务即可（将路径替换为你的实际克隆目录）：
+
+```json
+{
+  "mcpServers": {
+    "art-sense": {
+      "command": "node",
+      "args": ["/path/to/ArtSense/server/mcp-server.mjs"],
+      "env": {
+        "STUDIO_ADDR": "127.0.0.1:18944",
+        "COMFYUI_URL": "http://127.0.0.1:8188"
+      }
+    }
+  }
+}
 ```
-
-首次启动会自动将 `presets/` 中的社区预置工作流与模型知识卡导入 `app/local-data/`，并自动在浏览器打开画台。
 
 ### 首次使用配置建议
 1. 打开画台 → **设置** → 配置你的独立 OpenAI 兼容 API（点击 **DeepSeek / Gemini / OpenRouter / 本地 Ollama** 一键模板，填入 API Key 保存并测试）。
