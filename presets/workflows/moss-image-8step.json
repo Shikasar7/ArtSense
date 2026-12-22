@@ -1,0 +1,189 @@
+{
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "37",
+        0
+      ],
+      "filename_prefix": "moss"
+    }
+  },
+  "19": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "3:4 (Portrait Standard)",
+      "megapixels": 0.5,
+      "multiple": 16
+    }
+  },
+  "28": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "PornMaster_Moss_MIX_V2_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "29": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "30",
+        0
+      ],
+      "text": [
+        "57",
+        0
+      ]
+    }
+  },
+  "30": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3.5_9b_ultra_uncensored_heretic_int8_convrot.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    }
+  },
+  "31": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "38",
+        0
+      ],
+      "positive": [
+        "29",
+        0
+      ],
+      "negative": [
+        "36",
+        0
+      ],
+      "latent_image": [
+        "35",
+        0
+      ],
+      "seed": 893314176563448,
+      "steps": 8,
+      "cfg": 1,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1
+    }
+  },
+  "32": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    }
+  },
+  "35": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": [
+        "19",
+        0
+      ],
+      "height": [
+        "19",
+        1
+      ],
+      "batch_size": 1
+    }
+  },
+  "36": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "30",
+        0
+      ],
+      "text": "worst quality, bad anatomy, watermark, jpeg artifact"
+    }
+  },
+  "37": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "31",
+        0
+      ],
+      "vae": [
+        "32",
+        0
+      ]
+    }
+  },
+  "38": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "inputs": {
+      "model": [
+        "72",
+        0
+      ],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0,
+      "end_percent": 0.5
+    }
+  },
+  "57": {
+    "class_type": "PrimitiveStringMultiline",
+    "inputs": {
+      "value": "请根据以下外观词条设计女性角色。\n\n年龄：\n青少年15—17岁头部参考（girl aged fifteen to seventeen portrait reference）；\n\n体型：\n矮个纤细（short slender build）；\n\n身体特征：\n暖底色（warm undertone）；\n\n面部特征：\n圆下巴（rounded chin）；\n圆眼（round eyes）；\n蓝色虹膜圆瞳（blue iris and round pupil）；\n\n发型：\n长波波（long bob lob）；\n灰发（gray hair）；\n\n妆容：\n裸米杏缎光唇（beige-apricot satin lips）；"
+    }
+  },
+  "72": {
+    "class_type": "JosiaLoraStack",
+    "inputs": {
+      "model": [
+        "28",
+        0
+      ],
+      "total_switch": true,
+      "cpu_offload": false,
+      "lora_count": 10,
+      "lora_name_1": "moss\\moss_context_detaile_tweaker_20261018_rank2（-0.75-0.75）.safetensors",
+      "lora_switch_1": true,
+      "strength_model_1": 0.45,
+      "strength_clip_1": 0,
+      "lora_name_2": "moss\\moss_image_8_steps_lora.safetensors",
+      "lora_switch_2": true,
+      "strength_model_2": 1,
+      "strength_clip_2": 0,
+      "lora_name_3": "moss\\KOOK-MOSS-SFT-观澜.safetensors",
+      "lora_switch_3": false,
+      "strength_model_3": 1,
+      "strength_clip_3": 0,
+      "lora_name_4": "moss\\moss-masterpieces-moss-timestep.safetensors",
+      "lora_switch_4": true,
+      "strength_model_4": 1,
+      "strength_clip_4": 0,
+      "lora_name_5": "moss\\breast_size_slider-moss-v1（-5+10）.safetensors",
+      "lora_switch_5": false,
+      "strength_model_5": 3,
+      "strength_clip_5": 0,
+      "lora_name_6": "moss\\nijireol-lora2k-nb22-comfy（0.3-1）.safetensors",
+      "lora_switch_6": false,
+      "strength_model_6": 0.30000000000000004,
+      "strength_clip_6": 0,
+      "lora_name_7": "moss\\Moss-RealismEnhancer-V1.safetensors",
+      "lora_switch_7": false,
+      "strength_model_7": 1,
+      "strength_clip_7": 0,
+      "lora_name_8": "moss\\mss_photoQuality_-2to2.safetensors",
+      "lora_switch_8": true,
+      "strength_model_8": 1,
+      "strength_clip_8": 0,
+      "lora_name_9": "moss\\sky02mossv4.safetensors",
+      "lora_switch_9": true,
+      "strength_model_9": 0.8,
+      "strength_clip_9": 0,
+      "lora_name_10": "moss\\hina_MOSSImageBase_animeEnhance_v1.0-lora.safetensors",
+      "lora_switch_10": false,
+      "strength_model_10": 1,
+      "strength_clip_10": 0
+    }
+  }
+}

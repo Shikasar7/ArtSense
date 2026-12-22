@@ -1,0 +1,217 @@
+{
+  "10": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "krea2_turbo_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "① 底模 Krea2（可换，5 选 1）"
+    }
+  },
+  "11": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "Huihui-Qwen3-VL-4B-Instruct-abliterated-int8_convrot.safetensors",
+      "type": "krea2",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "①b 文本编码器（krea2 专用）"
+    }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    },
+    "_meta": {
+      "title": "①c VAE"
+    }
+  },
+  "15": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "shift": 1.73
+    },
+    "_meta": {
+      "title": "①d 采样偏移 shift"
+    }
+  },
+  "20": {
+    "class_type": "JosiaLoraStack",
+    "inputs": {
+      "model": [
+        "15",
+        0
+      ],
+      "clip": [
+        "11",
+        0
+      ],
+      "total_switch": true,
+      "cpu_offload": false,
+      "lora_count": 6,
+      "lora_name_1": "krea2\\krea2_turbo_4step_rank_64_lora_comfyui.safetensors",
+      "lora_switch_1": true,
+      "strength_model_1": 1.0,
+      "strength_clip_1": 1.0,
+      "lora_name_2": "krea2\\RealismSlider-v1.safetensors",
+      "lora_switch_2": false,
+      "strength_model_2": 1.5,
+      "strength_clip_2": 1.0,
+      "lora_name_3": "krea2\\krea2-Cc-丰盈-人像.safetensors",
+      "lora_switch_3": false,
+      "strength_model_3": 0.6,
+      "strength_clip_3": 1.0,
+      "lora_name_4": "None",
+      "lora_switch_4": false,
+      "strength_model_4": 0.8,
+      "strength_clip_4": 1.0,
+      "lora_name_5": "None",
+      "lora_switch_5": false,
+      "strength_model_5": 0.8,
+      "strength_clip_5": 1.0,
+      "lora_name_6": "None",
+      "lora_switch_6": false,
+      "strength_model_6": 0.8,
+      "strength_clip_6": 1.0,
+      "lora_name_7": "None",
+      "lora_switch_7": true,
+      "strength_model_7": 0.8,
+      "strength_clip_7": 0.0,
+      "lora_name_8": "None",
+      "lora_switch_8": true,
+      "strength_model_8": 0.8,
+      "strength_clip_8": 0.0,
+      "lora_name_9": "None",
+      "lora_switch_9": true,
+      "strength_model_9": 0.8,
+      "strength_clip_9": 0.0,
+      "lora_name_10": "None",
+      "lora_switch_10": true,
+      "strength_model_10": 0.8,
+      "strength_clip_10": 0.0
+    },
+    "_meta": {
+      "title": "② LoRA 三槽（启停 + 权重）"
+    }
+  },
+  "30": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "20",
+        1
+      ],
+      "text": ""
+    },
+    "_meta": {
+      "title": "③ 正向提示词"
+    }
+  },
+  "31": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "20",
+        1
+      ],
+      "text": ""
+    },
+    "_meta": {
+      "title": "③b 负向提示词（cfg=1 时无效，保留占位）"
+    }
+  },
+  "40": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "1:1 (Square)",
+      "megapixels": 1,
+      "multiple": 8
+    },
+    "_meta": {
+      "title": "④ 画幅 + 像素量"
+    }
+  },
+  "41": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "40",
+        0
+      ],
+      "height": [
+        "40",
+        1
+      ],
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "④b 空潜空间"
+    }
+  },
+  "50": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "20",
+        0
+      ],
+      "positive": [
+        "30",
+        0
+      ],
+      "negative": [
+        "31",
+        0
+      ],
+      "latent_image": [
+        "41",
+        0
+      ],
+      "seed": 20261211,
+      "steps": 4,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "⑤ 采样器（4 步 turbo）"
+    }
+  },
+  "60": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "50",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "⑥ 解码"
+    }
+  },
+  "70": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "60",
+        0
+      ],
+      "filename_prefix": "k2base/k2_base"
+    },
+    "_meta": {
+      "title": "⑦ 保存"
+    }
+  }
+}

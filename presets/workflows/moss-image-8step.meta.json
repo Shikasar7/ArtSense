@@ -1,0 +1,9 @@
+{
+  "title": "moss全能生图",
+  "description": "moss模型文生图",
+  "enabled": true,
+  "migratedFrom": "dsh-comfyui/a8aea302-a36e-46fc-adbe-712b59db2e8e",
+  "sourceFile": "moss全能生图.json",
+  "updatedAt": "2026-12-06T03:22:58.621Z",
+  "updatedBy": "user"
+}

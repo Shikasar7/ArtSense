@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>知画 · ArtSense</title>
+  <link rel="stylesheet" href="c2-base.css">
+  <link rel="stylesheet" href="c2-controls.css">
+  <link rel="stylesheet" href="c2-shell.css">
+  <link rel="stylesheet" href="c2-theme.css">
+  <link rel="stylesheet" href="c2-gallery.css">
+  <link rel="stylesheet" href="c2-lab.css">
+  <link rel="stylesheet" href="c2-bridge.css">
+  <link rel="stylesheet" href="c2-manage.css">
+  <link rel="stylesheet" href="c2-upscale.css">
+  <link rel="stylesheet" href="c2-viewer.css">
+</head>
+<body class="c-app">
+  <div class="c-shell" id="studio-c">
+    <header class="c-topbar">
+      <button class="c-brand" type="button" data-action="create" aria-label="返回知画 ArtSense 创作">
+        <span class="c-brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+        <span class="c-brand-copy">
+          <strong>知画</strong>
+          <small>ArtSense</small>
+        </span>
+      </button>
+
+      <nav class="c-main-nav" aria-label="主导航">
+        <button class="c-nav-item is-active" type="button" data-action="create" aria-current="page">
+          <i data-lucide="wand-sparkles" aria-hidden="true"></i><span>创作</span>
+        </button>
+        <button class="c-nav-item" type="button" data-action="gallery">
+          <i data-lucide="layout-grid" aria-hidden="true"></i><span>作品库</span>
+        </button>
+        <button class="c-nav-item" type="button" data-action="resources">
+          <i data-lucide="library" aria-hidden="true"></i><span>资源库</span>
+        </button>
+        <button class="c-nav-item" type="button" data-action="lab">
+          <i data-lucide="flask-conical" aria-hidden="true"></i><span>AI 实验室</span>
+        </button>
+        <button class="c-nav-item" type="button" data-action="settings">
+          <i data-lucide="sliders-horizontal" aria-hidden="true"></i><span>设置</span>
+        </button>
+      </nav>
+
+      <div class="c-top-meta">
+        <div class="c-service-tools" id="serviceTools" aria-label="服务状态与快捷入口"></div>
+      </div>
+    </header>
+
+    <main class="c-workspace" id="c2Create" aria-label="Studio 创作工作区">
+      <aside class="c-copilot-panel" aria-label="需求与 AI 共创">
+        <div class="c-panel-heading">
+          <div>
+            <h1>一句话，生成好画面</h1>
+          </div>
+          <div class="c-panel-head-meta">
+            <span class="c-ai-state" id="aiStateBadge">
+              <i data-lucide="sparkles" aria-hidden="true"></i><span>AI 决策</span>
+            </span>
+            <button class="c2-settings-toggle" id="settingsToggle" type="button" aria-expanded="true" aria-controls="leftScroll">
+              <span class="c2-settings-label">收起设置</span>
+              <span class="c2-settings-chevron" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="c-panel-scroll" id="leftScroll">
+          <div class="c-thread" id="thread"></div>
+        </div>
+
+        <div class="c-action-dock" id="actionDock" aria-label="创作操作">
+          <div class="c2-progress" id="generateProgress" hidden>
+            <span id="progressText">正在准备生成</span>
+            <span class="c2-progress-track" id="progressTrack">
+              <span class="c2-progress-fill" id="progressFill"></span>
+            </span>
+          </div>
+          <div class="c2-dock-actions">
+            <button class="c-dock-secondary c2-save" type="button" data-action="saveFlow">
+              <i data-lucide="bookmark-plus" aria-hidden="true"></i>
+              <span>另存工作流</span>
+            </button>
+            <button class="c-generate-btn" type="button" data-action="generate" id="generateBtn" aria-label="开始生成">
+              <i data-lucide="sparkles" aria-hidden="true"></i>
+              <span class="c-generate-copy">
+                <strong>开始生成</strong>
+                <small id="generateSubline">AI 自动决定参数</small>
+              </span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <section class="c-stage-panel" aria-label="生成画面与历史版本">
+        <div class="c-viewer" id="viewer">
+          <div class="c-viewer-toolbar" id="stageToolbar"></div>
+          <div class="c-viewer-body" id="viewerBody"></div>
+          <div class="c-viewer-foot" id="viewerFoot"></div>
+        </div>
+
+        <section class="c2-iteration" id="iterationPanel" aria-label="当前作品迭代"></section>
+
+        <div class="c-history-tray" aria-label="历史版本">
+          <div class="c-history-head">
+            <div>
+              <strong>历史版本</strong>
+              <span id="historyHint">生成后保留每个历史版本</span>
+            </div>
+            <div class="c-history-actions">
+              <button class="c-text-btn c2-alt-toggle" id="alternativesBtn" type="button" data-action="toggle-alternatives" aria-pressed="false" hidden>备选</button>
+            </div>
+          </div>
+          <div class="c-history-rail-wrap">
+            <button class="c-rail-btn" id="railPrev" type="button" data-rail="left" aria-controls="thumbRail" aria-label="向左滚动历史版本" title="向左滚动">
+              <i data-lucide="chevron-left" aria-hidden="true"></i>
+            </button>
+            <div class="c-thumb-rail" id="thumbRail" role="list" aria-label="版本缩略图"></div>
+            <button class="c-rail-btn" id="railNext" type="button" data-rail="right" aria-controls="thumbRail" aria-label="向右滚动历史版本" title="向右滚动">
+              <i data-lucide="chevron-right" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="c-live-region" id="liveRegion" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="c2-init.js"></script>
+  <script src="c2-upscale.js"></script>
+  <script src="c2-viewer.js"></script>
+  <script src="c2-lucide.js"></script>
+  <script src="c2-policy.js"></script>
+  <script src="auto-intent.js"></script>
+  <script src="c2-api.js"></script>
+  <script src="c2-controls.js"></script>
+  <script src="c2-gallery.js"></script>
+  <script src="c2-lab.js"></script>
+  <script src="c2-shell.js"></script>
+  <script src="c2-manage.js"></script>
+  <script src="c2-bridge.js"></script>
+  <script src="c2-compact.js"></script>
+</body>
+</html>

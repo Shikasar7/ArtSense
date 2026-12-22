@@ -1,0 +1,219 @@
+:root {
+  color-scheme: light;
+  --c-theme-ring: rgba(87, 75, 234, 0.2);
+  --c-theme-ring-strong: rgba(87, 75, 234, 0.52);
+  --c-theme-scrollbar: #bdbec7;
+  --c-theme-scrollbar-hover: #989aa5;
+  --c-theme-stage-scrollbar: rgba(255, 255, 255, 0.24);
+  --c-theme-stage-scrollbar-hover: rgba(255, 255, 255, 0.4);
+}
+
+html {
+  background: var(--bg);
+  accent-color: var(--accent);
+}
+
+body.c-app {
+  color-scheme: light;
+  background:
+    radial-gradient(circle at 14% -12%, rgba(255, 255, 255, 0.9), transparent 34%),
+    var(--bg);
+  color: var(--text);
+  caret-color: var(--accent);
+  font-feature-settings: "kern" 1, "ss01" 1;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  caret-color: var(--accent);
+}
+
+::selection {
+  background: var(--c-theme-ring);
+  color: var(--text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 2px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-theme-scrollbar) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 99px;
+  background: var(--c-theme-scrollbar);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--c-theme-scrollbar-hover);
+  background-clip: content-box;
+}
+
+.c-viewer,
+.c-panel-scroll,
+.c-main-nav,
+.c2-more-menu,
+.c2-log-body,
+.c-thumb-rail {
+  scrollbar-color: var(--c-theme-scrollbar) transparent;
+}
+
+.c-viewer,
+.c-viewer * {
+  scrollbar-color: var(--c-theme-stage-scrollbar) transparent;
+}
+
+.c-viewer::-webkit-scrollbar-thumb,
+.c-viewer *::-webkit-scrollbar-thumb {
+  background: var(--c-theme-stage-scrollbar);
+  background-clip: content-box;
+}
+
+.c-viewer::-webkit-scrollbar-thumb:hover,
+.c-viewer *::-webkit-scrollbar-thumb:hover {
+  background: var(--c-theme-stage-scrollbar-hover);
+  background-clip: content-box;
+}
+
+.c-thumb-rail {
+  scrollbar-width: none;
+}
+
+.c-thumb-rail::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.c-topbar {
+  border-bottom-color: rgba(23, 24, 28, 0.07);
+  background: rgba(242, 241, 238, 0.9);
+  backdrop-filter: blur(18px) saturate(1.15);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+}
+
+.c-brand-mark,
+.c-generate-btn {
+  box-shadow: 0 7px 16px rgba(87, 75, 234, 0.24);
+}
+
+.c-nav-item.is-active {
+  color: #ffffff;
+  background: var(--text);
+}
+
+.c-nav-item.is-active svg {
+  color: #b5afff;
+}
+
+.c-copilot-panel,
+.c-stage-panel {
+  box-shadow: none;
+}
+
+.c-copilot-panel {
+  border-color: var(--line);
+  background: rgba(255, 254, 250, 0.94);
+}
+
+.c-stage-panel {
+  border-color: #292b34;
+  background: var(--c-stage);
+}
+
+.c-panel-scroll {
+  scrollbar-color: #c4c4cc transparent;
+}
+
+.c-action-dock {
+  background: rgba(255, 254, 250, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.c-viewer {
+  background-color: var(--c-stage);
+  background-image:
+    radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.045), transparent 48%),
+    linear-gradient(180deg, #1d1f26 0%, #15171c 100%);
+}
+
+.c-viewer-toolbar {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(21, 23, 29, 0.84);
+  box-shadow: none;
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+}
+
+.c-generate-btn:not(:disabled):hover {
+  background: var(--c-accent-strong);
+}
+
+.c-dock-secondary:not(:disabled):hover,
+.c2-save:not(:disabled):hover {
+  border-color: var(--c-theme-ring-strong);
+  color: var(--accent);
+}
+
+.c2-log[open] > summary,
+.c2-more-menu:not([hidden]),
+.c2-zoom-dialog[open] {
+  animation: c2-theme-reveal 140ms ease-out;
+}
+
+@keyframes c2-theme-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: #aeb0ba;
+    --c-line-soft: #c9cad2;
+    --muted: #4f525d;
+  }
+
+  .c-nav-item,
+  .c-text-btn,
+  .c-dock-secondary,
+  .c2-iter-actions button {
+    border-color: currentColor;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

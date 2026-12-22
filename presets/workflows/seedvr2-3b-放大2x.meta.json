@@ -1,0 +1,13 @@
+{
+  "title": "seedvr2-3b-放大2x",
+  "description": "SeedVR2 3B int8 二采超分：lanczos 2× → 1 步 euler/simple/cfg1 重绘修复 → wavelet 校色；VAE 分块 512/128。2026-12-08 实测 02 号：14.7 s / 1680×2512 / 同尺度锐度为 1MP 抽卡图的 224.8%。用户自测 7b 优于 3b → 见 seedvr2-7b-放大2x。用户决定：原生大图与二采两条路线均保留，由用户决定何时使用。注意：节点 2 必须用 ImageScaleBy（扁平输入）；ResizeImageMaskNode 的 resize_type 是 DynamicCombo，API 格式需嵌套对象 {\"resize_type\":\"scale by multiplier\",\"multiplier\":2.0}，平铺写会被拒（Required input is missing multiplier）。",
+  "tags": [
+    "超分",
+    "SeedVR2",
+    "3b",
+    "二采",
+    "保留"
+  ],
+  "updatedBy": "agent",
+  "updatedAt": "2026-12-07T20:11:23.076Z"
+}

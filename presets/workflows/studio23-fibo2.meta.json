@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "family": "fibo2",
+  "version": 1,
+  "title": "FIBO2 Edit Turbo 骨干",
+  "description": "TextEncodeFibo2 单原图编辑，LoadImage 占位不暴露为图片类型槽位。",
+  "requiresSource": true
+}

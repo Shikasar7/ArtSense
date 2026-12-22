@@ -1,0 +1,14 @@
+{
+  "title": "seedvr2-7b-放大2x",
+  "description": "SeedVR2 7B int8 二采超分（用户 2026-12-08 自测：7b 效果优于 3b）。结构与 seedvr2-3b-放大2x 完全一致，仅节点 6 换 seedvr2_7b_int8_convrot.safetensors、保存前缀 SeedVR2-7b-。链路：lanczos 2× → SeedVR2 1 步 euler/simple/cfg1 重绘修复 → wavelet 校色；VAE 分块 512/128。用户决定：原生大图（k2文生图-原生大图）与二采超分两条路线均保留，何时用哪条、用 7b 还是 3b，由用户指定，代理不自行选择。",
+  "tags": [
+    "超分",
+    "SeedVR2",
+    "7b",
+    "二采",
+    "保留",
+    "用户实测优于3b"
+  ],
+  "updatedBy": "agent",
+  "updatedAt": "2026-12-07T20:11:23.070Z"
+}

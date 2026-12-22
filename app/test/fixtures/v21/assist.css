@@ -1,0 +1,26 @@
+.actions,.picks,.filters,.tiles{display:flex;gap:8px;flex-wrap:wrap}.actions{margin:-4px 0 15px}.actions button{border:1px solid #cedefc;background:#eff5ff;color:#1b50ae;font-size:13px;padding:7px 12px}.actions button:hover{background:#dfeaff}#polish{padding:14px;background:#f6f8fe;border-radius:12px}#polish>*{display:block;margin-bottom:9px}#polish:not([open]){display:none}#polish>.row{display:flex;margin:0}#polish button{font-size:13px}#polish select{width:100%}#polish textarea{font-size:13px}.filters{margin:12px 0}.filters>*{flex:1 1 125px;min-width:0;font-size:13px}.picks button{font-size:12px;padding:4px 10px}.picks:not(:empty){margin-bottom:12px}.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(119px,1fr));margin:16px 0;gap:10px}.tiles button{overflow:hidden;padding:5px;border-radius:12px;position:relative}.tiles canvas{display:block;width:100%;aspect-ratio:1;object-fit:contain;border-radius:7px;background:#f6f7fa}.tiles span{display:block;margin:6px auto 3px;font-size:13px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.tiles button[aria-pressed=true]{box-shadow:inset 0 0 0 2px #285ee8;background:#eef4ff;color:#1544ac}.tiles button[aria-pressed=true]:after{content:'✓';position:absolute;top:9px;right:9px;color:white;border-radius:50%;background:#2459ec;width:22px}#atlas>small{display:block;margin-top:15px}#atlas{align-self:stretch}#atlas h2{margin:0}#atlas .row{flex-wrap:wrap}#atlas .row>*{font-size:13px}#atlas .row h2{font-size:19px}@media(max-width:760px){#atlas{grid-row:1}.tiles{grid-template-columns:repeat(auto-fill,minmax(89px,1fr))}}
+
+#summary progress{display:block;width:100%;margin:6px 0 16px;accent-color:#2459ec}
+.cardBox{padding:12px;border-radius:12px;background:#f4f7ff;margin:10px 0}
+.cardBox .row{margin:10px 0;flex-wrap:wrap}
+.cardBox select,.cardBox input{min-width:100px;flex:1 1 120px}
+.cardBox button{padding:6px 10px}
+.mixChoices{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0}
+.mixChoices label{display:flex;gap:5px;align-items:center;margin:0;font-weight:400}
+.mixChoices input{min-width:0;width:auto;margin:0;accent-color:#2459ec}
+.mixChoices button:first-of-type{background:#2459ec;color:white}
+.cardBox [role=status]{color:#1b50ae}
+
+.actions{margin:0 0 6px}
+.actions button,#polish,.cardBox,.tiles button[aria-pressed=true]{color:var(--accent);background:var(--tint);border-color:var(--line)}
+.actions button:hover,.tiles canvas{background:var(--soft)}
+#polish,.cardBox{color:var(--ink)}
+#polish .row,.cardBox .row,#atlas .row{flex-wrap:wrap}
+#polish .row button{white-space:normal}
+#polish:not([open]){display:none}
+#polish summary{display:none}
+.cardBox [role=status]{color:var(--accent)}
+.picks button{white-space:normal}
+#atlas h2{font-size:17px}
+#polish>button{display:inline-block}
+#polish .row{scroll-margin-bottom:125px}

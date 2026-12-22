@@ -1,0 +1,57 @@
+{
+  "8e4eeda70dd5037ab1ba2bef6b417f9f901e26093117cf397f741fc1fdaaf3f1": {
+    "kind": "base",
+    "family": "krea2",
+    "evidence": "community-verified"
+  },
+  "7590b2d2772f45d7b1252124c63918b1b807e93fbf9eab20546fa7233b4dc482": {
+    "kind": "lora",
+    "family": "krea2",
+    "evidence": "community-verified"
+  },
+  "89744898461de18d91f26c6b368872526df462a74a9243e70253f40a677950b8": {
+    "kind": "lora",
+    "family": "krea2",
+    "evidence": "community-verified"
+  },
+  "4a187913365a862503a4297d26248d95b440636b68e60239e68ffc952b737e70": {
+    "kind": "lora",
+    "family": "moss",
+    "evidence": "community-verified"
+  },
+  "74e3caab51d60780a06abd8c1b084e6609035f9b50aaea6e278187badb3a654d": {
+    "kind": "lora",
+    "family": "moss",
+    "evidence": "community-verified"
+  },
+  "77c456dd6dc541d048dab63358a03e5181328c3b4d96fe550f381496706a116a": {
+    "kind": "base",
+    "family": "krea2",
+    "evidence": "community-verified"
+  },
+  "9cc14d1ac9c89ddd81b26479c33edbc402c7e9463513fa73872c3aac5edf4123": {
+    "kind": "lora",
+    "family": "krea2",
+    "evidence": "community-verified"
+  },
+  "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f": {
+    "kind": "base",
+    "family": "moss",
+    "evidence": "community-verified"
+  },
+  "be82ab2bef78194651815bb6de443cec67553e01c14559f2ad365449445f0452": {
+    "kind": "lora",
+    "family": "moss",
+    "evidence": "community-verified"
+  },
+  "f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f": {
+    "kind": "base",
+    "family": "moss",
+    "evidence": "community-verified"
+  },
+  "eaca500d93990714921597975e83394f853d84c6cc91f6aad641279b5d0e2a6c": {
+    "kind": "base",
+    "family": "moss",
+    "evidence": "community-verified"
+  }
+}

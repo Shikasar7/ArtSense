@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DSH Studio 2.0 · 本机创作</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="p2-models.css"><link rel="stylesheet" href="v2-shell.css">
+<link rel="stylesheet" href="v2-tools.css"><link rel="stylesheet" href="v2-admin.css"><link rel="stylesheet" href="v2-material.css"><link rel="stylesheet" href="v2-house.css"><link rel="stylesheet" href="v2-taste.css"><link rel="stylesheet" href="v2-lab.css"><link rel="stylesheet" href="v2-create.css">
+<header><strong><i aria-hidden="true">◩</i> DSH Studio</strong><nav><button id="create" class="on">创作</button><button id="library">作品库</button><button id="refOpen">参考图</button></nav><div class="row system"><button id="shellPending" class="shellPending" type="button" hidden title="查看待选片任务">待选 0</button><div id="v2Tools" class="v2Tools" aria-label="管理入口"></div><button id="openDiscovery" type="button" aria-haspopup="dialog">发现 LoRA</button><button id="openIterate" type="button" aria-haspopup="dialog">多轮创作</button><button id="openResearch" type="button" aria-haspopup="dialog">研究室</button><a id="openCanvas" class="systemLink" href="http://127.0.0.1:8188" target="_blank" rel="noopener noreferrer" title="在本机浏览器中打开 ComfyUI 原生画布（127.0.0.1:8188）">原生画布 ↗</a><button id="health">检查连接</button><button id="theme" aria-label="切换深浅主题">◐ 主题</button></div></header>
+<main>
+<section id="editor">
+<h1>创作参数</h1>
+<label>项目标识<input id="project" list="knownProjects" type="text" maxlength="64" value="studio" placeholder="studio" autocomplete="off" spellcheck="false"></label>
+<label>类别<input id="category" type="text" maxlength="48" value="" placeholder="可留空，如角色、海报、场景" autocomplete="off" spellcheck="true"></label>
+<label>工作流<select id="model"></select></label>
+<div id="modelArchiveEntry"><button id="openModels" type="button" aria-haspopup="dialog">模型档案库</button><span id="modelLockSummary" role="status" aria-live="polite">手动模式 · 使用工作流原参数</span></div>
+<label>提示词<textarea id="prompt" rows="6" placeholder="输入画面描述，或从素材中添加关键词"></textarea></label>
+<div class="row" id="promptActions"><small id="length"></small><button id="copyText">复制</button><button id="clearText">清空</button><button id="undoText" disabled>撤销清空</button></div>
+<datalist id="knownProjects"></datalist>
+<div id="planTools" class="row"><small>基于历史反馈，仅供手动参考</small><button id="planAsk" type="button" title="按当前提示词、项目和工作流 查询经验，不启动 GPU">查经验</button></div>
+<div id="planResult" hidden></div>
+<details id="lora" hidden>
+<summary>LoRA 叠加 <span id="loraCount"></span></summary>
+<div class="row"><input type="search" id="loraQuery" placeholder="按文件名筛选 LoRA"><button id="loraRefresh">刷新</button><button id="loraReset">恢复默认</button></div>
+<small id="loraInfo"></small>
+<div id="loraList"></div>
+</details>
+<details id="neg"><summary>负面提示词</summary><textarea id="negative" rows="2" placeholder="留空时沿用工作流默认值"></textarea></details>
+<div class="row"><label>张数<select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>起始种子<input id="seed" type="number" min="0" max="4294967292" placeholder="随机"></label></div>
+<div class="generate"><div class="row"><button id="check">预检参数</button><button class="primary" id="go">开始生成</button></div>
+<output id="msg" aria-live="polite"></output></div>
+</section>
+<section id="canvas"><div id="filter" class="row" hidden><input type="search" id="filterText" placeholder="搜索提示词、工作流、种子或 LoRA"><select id="filterStatus" aria-label="任务状态"><option value="">全部任务</option><option value="picked">有选片</option><option value="pending">待选片</option><option value="busy">进行中</option><option value="error">未完成</option></select></div><div id="summary"></div><div id="compareInfo" hidden></div><div id="grid"></div><div id="bar"></div></section>
+<aside id="rail">
+<nav id="railTabs" aria-label="侧栏内容"><button class="on" data-panel="history">最近</button><button data-panel="materials">素材</button><button data-panel="presets">预设</button></nav>
+<div id="history"></div>
+<div id="materials" hidden><div class="row"><b>本机素材</b><select id="lang" aria-label="插入语言"><option value="zh">中文</option><option value="en">English</option></select></div>
+<div id="sources"></div><input id="query" type="search" placeholder="搜索词条，点选插入"><div id="chips"></div>
+<div id="atlasTools"></div></div>
+<div id="presets" hidden><details open id="params"><summary>工作流、LoRA、种子与张数</summary>
+<div class="row"><select id="saved" aria-label="已存预设"></select><button id="usePreset">载入</button><button id="dropPreset">删除</button></div>
+<div class="row"><input id="presetName" maxlength="48" placeholder="预设名称"><button id="savePreset">另存</button></div>
+<small>仅存于此浏览器，不包含提示词。</small></details>
+</div>
+</aside>
+<section id="galleryView" class="galleryView" aria-labelledby="galleryTitle" hidden>
+<header class="galleryHead"><div><h1 id="galleryTitle">统一作品库</h1><p>汇总本机已收录的日常与实验作品。按页加载，点击图片查看详情。</p><p id="galleryHints" class="galleryHints">默认完整画幅 · 方向键切换卡片 · Enter 查看详情 · 数字键记录判断</p></div><div class="galleryHeadActions"><button id="galleryTasks" type="button">旧任务列表</button><button id="galleryScan" type="button">刷新收录</button></div></header>
+<div class="galleryToolbar">
+<div class="galleryTabs" role="tablist" aria-label="作品分类"><button id="galleryDaily" class="on" type="button" role="tab" aria-selected="true">日常 <span id="galleryDailyCount">0</span></button><button id="galleryExperiment" type="button" role="tab" aria-selected="false">实验 <span id="galleryExperimentCount">0</span></button></div>
+<label class="gallerySearch">搜索<input id="gallerySearch" type="search" maxlength="160" placeholder="搜索提示词、底模、LoRA、来源或反馈" autocomplete="off"></label>
+<label class="galleryZoom">缩略图<input id="galleryZoom" type="range" min="120" max="320" step="20" value="210" aria-label="调整作品缩略图大小"><span id="galleryZoomValue">210px</span></label>
+</div>
+<div class="galleryMeta"><p id="gallerySummary" class="gallerySummary" role="status"></p><p id="galleryStatus" class="galleryStatus" role="status" aria-live="polite"></p></div>
+<div id="galleryGrid" class="galleryGrid" role="list" aria-label="作品列表"></div>
+<nav id="galleryPager" class="galleryPager" aria-label="作品分页"><button id="galleryPrev" type="button">上一页</button><span id="galleryPageInfo">共 0 张</span><button id="galleryNext" type="button">下一页</button></nav>
+</section>
+</main><footer><span id="activity">正在同步任务</span><button id="jump" hidden>查看任务 ↗</button><span id="stats"></span></footer><dialog id="viewer" class="viewer" aria-label="作品大图"><div class="viewerBar"><button id="viewerPrev" type="button">← 上一张</button><span id="viewerCaption" role="status"></span><button id="viewerZoom" type="button">切换原大</button><button id="viewerFull" type="button">全屏</button><button id="close" type="button">关闭 ×</button></div><img id="large" alt="作品原图"></dialog>
+<dialog id="galleryDetail" class="galleryDetail" aria-labelledby="galleryDetailSubtitle">
+<div class="galleryDetailShell">
+<header class="galleryDetailHead"><div><h2 id="galleryDetailSubtitle">作品详情</h2><p>只展示本机收录的来源、反馈和元数据，不修改原作品与任务。</p></div><button id="galleryDetailClose" type="button" aria-label="关闭作品详情">关闭 ×</button></header>
+<div class="galleryDetailBody">
+<div class="galleryDetailMedia"><button id="galleryDetailImageButton" type="button" class="galleryDetailImageButton" aria-label="查看作品原图"><img id="galleryDetailImage" alt="作品原图"></button><div class="galleryDetailActions"><button id="galleryDetailPrev" type="button">← 上一张</button><button id="galleryDetailNext" type="button">下一张 →</button><button id="galleryDetailOriginal" type="button">查看原图</button><button id="galleryDetailJump" type="button">跳转原任务</button></div><p id="galleryDetailKeys" class="galleryDetailKeys">键盘：←/→ 切换作品 · 1 采用 · 2 保留 · 3 拒绝 · 4 取消评价 · Esc 关闭</p></div>
+<div id="galleryDetailInfo" class="galleryDetailInfo"></div>
+</div>
+</div>
+</dialog>
+<dialog id="modelLibrary" aria-labelledby="modelLibraryTitle">
+<div class="mlHead"><div><h2 id="modelLibraryTitle">模型档案</h2><p>浏览与筛选只读取档案，锁定后不会自动提交任务。</p></div><button id="modelLibraryClose" type="button" aria-label="关闭模型档案">关闭 ×</button></div>
+<div class="mlToolbar"><div class="mlSource"><span id="modelSource" role="status" aria-live="polite">正在读取模型档案…</span><span id="modelScanInfo" role="status" aria-live="polite"></span></div><div class="mlScan"><button id="modelScan" type="button">扫描本机模型</button><small>仅在手动点击后扫描已配置目录，不会接收自定义路径。</small></div></div>
+<div id="modelLibraryStatus" class="mlStatus" role="status" aria-live="polite" hidden></div>
+<section id="modelLockPanel" class="mlSelection" aria-labelledby="modelLockTitle" hidden>
+<div class="mlSelectionHead"><h3 id="modelLockTitle">本次请求的模型锁定</h3><button id="modelUnlockAll" type="button">全部解除 · 回到手动</button></div>
+<p id="modelLockDetail"></p>
+<label id="modelStrengthField" hidden><span id="modelStrengthLabel">LoRA 强度 · 必填</span><input id="modelStrength" type="number" inputmode="decimal" min="-20" max="20" step="any" value="" placeholder="输入 -20 至 20 的数值" autocomplete="off"><small>不预填默认权重，请按模型说明或自己的实测结果填写。</small></label>
+<p id="modelLockHint" class="mlHint" role="status" aria-live="polite"></p>
+<p id="modelLockBlock" class="mlError" role="alert" hidden></p>
+</section>
+<div id="modelLibraryHost" class="mlHost"></div>
+</dialog>
+<dialog id="feedback" aria-labelledby="feedbackTitle">
+<div class="fbHead"><h2 id="feedbackTitle">作品反馈</h2><button id="feedbackClose" type="button" aria-label="关闭反馈">关闭 ×</button></div>
+<p id="feedbackTarget" class="fbTarget"></p>
+<p id="feedbackHint" class="fbHint">保存或撤回后会刷新任务与选片。反馈与文字原因仅用于之后手动查询经验，不会自动修改当前参数，也不会启动生图。</p>
+<fieldset class="fbOptions"><legend>判断</legend>
+<label><input type="radio" name="fbVerdict" id="fbAdopted" value="adopted" disabled><span>采用</span><small>adopted</small></label>
+<label><input type="radio" name="fbVerdict" id="fbKept" value="kept" disabled><span>保留</span><small>kept</small></label>
+<label><input type="radio" name="fbVerdict" id="fbRejected" value="rejected" disabled><span>拒绝</span><small>rejected</small></label>
+</fieldset>
+<label class="fbField">文字原因<textarea id="feedbackNote" rows="3" maxlength="800" placeholder="可选，最多 800 字，记录为什么采用、保留或拒绝" disabled></textarea></label>
+<label class="fbField">作用范围<select id="feedbackScope" disabled><option value="project" selected>项目（默认）</option><option value="category">同类别（仅本项目）</option><option value="task">本任务（不参与推荐）</option><option value="global">全局</option></select></label>
+<fieldset class="fbDims" id="feedbackDimensions" disabled><legend>维度评价<small>可选，每项喜欢 / 不喜欢 / 未评价</small></legend>
+<div class="fbDimList" id="feedbackDimensionList">
+<div class="fbDimRow" data-dimension="texture"><span class="fbDimName">质地</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-texture" value="1" aria-label="质地喜欢">喜欢</label><label><input type="radio" name="fbDim-texture" value="-1" aria-label="质地不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="texture" aria-label="质地设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="lighting"><span class="fbDimName">光影</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-lighting" value="1" aria-label="光影喜欢">喜欢</label><label><input type="radio" name="fbDim-lighting" value="-1" aria-label="光影不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="lighting" aria-label="光影设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="color"><span class="fbDimName">色彩</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-color" value="1" aria-label="色彩喜欢">喜欢</label><label><input type="radio" name="fbDim-color" value="-1" aria-label="色彩不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="color" aria-label="色彩设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="composition"><span class="fbDimName">构图</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-composition" value="1" aria-label="构图喜欢">喜欢</label><label><input type="radio" name="fbDim-composition" value="-1" aria-label="构图不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="composition" aria-label="构图设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="face"><span class="fbDimName">面部</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-face" value="1" aria-label="面部喜欢">喜欢</label><label><input type="radio" name="fbDim-face" value="-1" aria-label="面部不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="face" aria-label="面部设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="style"><span class="fbDimName">风格</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-style" value="1" aria-label="风格喜欢">喜欢</label><label><input type="radio" name="fbDim-style" value="-1" aria-label="风格不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="style" aria-label="风格设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="clothing"><span class="fbDimName">服饰</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-clothing" value="1" aria-label="服饰喜欢">喜欢</label><label><input type="radio" name="fbDim-clothing" value="-1" aria-label="服饰不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="clothing" aria-label="服饰设为未评价" disabled>未评</button></span></div>
+<div class="fbDimRow" data-dimension="fidelity"><span class="fbDimName">还原度</span><span class="fbDimChoices"><label><input type="radio" name="fbDim-fidelity" value="1" aria-label="还原度喜欢">喜欢</label><label><input type="radio" name="fbDim-fidelity" value="-1" aria-label="还原度不喜欢">不喜欢</label><button type="button" class="fbDimClear" data-dimension="fidelity" aria-label="还原度设为未评价" disabled>未评</button></span></div>
+</div></fieldset>
+<section id="visionPanel" class="visionPanel" aria-labelledby="visionTitle">
+<div class="visionHead"><div><h3 id="visionTitle">机器评价 · 独立参考</h3><small>本机按需评估，不参与你的采用、保留或拒绝，也不会自动保存反馈。</small></div><button id="visionRead" type="button" aria-label="查看机器评价" disabled>查看机器评价</button></div>
+<p id="visionStatus" role="status" aria-live="polite"></p>
+<div id="visionResult" hidden></div>
+</section>
+<p id="feedbackStatus" role="status" aria-live="polite"></p>
+<div class="fbActions"><button id="feedbackUndo" type="button" disabled>撤回</button><button id="feedbackCancel" type="button" disabled>关闭</button><button id="feedbackSave" type="button" class="primary" disabled>保存反馈</button></div>
+</dialog>
+<dialog id="researchLab" class="researchLab" aria-labelledby="researchTitle">
+<div class="rlShell">
+<header class="rlHead"><div><h2 id="researchTitle">研究工作台 · 受控实验室</h2><p>用多组 LoRA 权重与 Seed 做对照。实验独立保存，不会改变手动创作参数。</p></div><button id="researchClose" type="button" aria-label="关闭研究工作台">关闭 ×</button></header>
+<div class="rlSafety" role="note"><strong>只入队，不自动执行</strong><span>未获可信宿主的授权或监测不完整时不会生成。页面不提供自动推进、生图、启动服务或资源授权入口；每次推进由本机程序化入口核验。</span></div>
+<div class="rlLayout">
+<div class="rlColumn">
+<form id="researchForm" class="rlCard" novalidate autocomplete="off">
+<div class="rlCardHead"><h3>实验草稿</h3><button id="researchUseManual" type="button" class="rlSmall">带入当前表单</button></div>
+<small>带入只读取当前项目、工作流、提示词和已锁模型，不改变它们；权重与 Seed 由你明确填写。</small>
+<fieldset id="researchFields" class="rlFields">
+<label>项目标识<input id="researchProject" type="text" maxlength="96" list="knownProjects" placeholder="例如 studio" spellcheck="false"></label>
+<label>研究假设<textarea id="researchHypothesis" rows="2" maxlength="4000" placeholder="例如：该 LoRA 在中等权重下更能保留材质细节"></textarea></label>
+<label>工作流<select id="researchWorkflow"><option value="">请选择可用工作流</option></select></label>
+<label>模板哈希<input id="researchHash" type="text" readonly tabindex="-1" placeholder="选择工作流后显示"></label>
+<label>提示词<textarea id="researchPrompt" rows="3" maxlength="20000" placeholder="写明实验使用的提示词"></textarea></label>
+<label>底模 ID<select id="researchBase"><option value="">请选择可用底模的 64 位 ID</option></select></label>
+<label>对照 LoRA ID<select id="researchLora"><option value="">请选择可用 LoRA 的 64 位 ID</option></select></label>
+<div class="rlModelBar"><small id="researchModelSummary" role="status">正在准备本地模型档案…</small><button id="researchModelsRefresh" type="button" class="rlSmall">刷新档案</button></div>
+<div class="rlPair">
+<label>LoRA 权重列表<input id="researchWeights" type="text" inputmode="decimal" placeholder="1 至 5 个，-20 至 20，非零" aria-describedby="researchWeightsHint"><small id="researchWeightsHint">用逗号或空格分隔，不预填、不猜默认值。基准自动为 0。</small></label>
+<label>Seed 列表<input id="researchSeeds" type="text" inputmode="numeric" placeholder="1 至 5 个非负整数" aria-describedby="researchSeedsHint"><small id="researchSeedsHint">用逗号或空格分隔；每个 Seed 都保留同一基准对照。</small></label>
+</div>
+<fieldset class="rlBudget"><legend>实验预算 · 正整数</legend>
+<label>最多图片<input id="researchMaxImages" type="number" min="1" step="1" inputmode="numeric" placeholder="正整数"></label>
+<label>最多秒数<input id="researchMaxSeconds" type="number" min="1" step="1" inputmode="numeric" placeholder="正整数"></label>
+<label>最多字节<input id="researchMaxBytes" type="number" min="1" step="1" inputmode="numeric" placeholder="正整数"></label>
+</fieldset>
+<label>入队唯一键<input id="researchRequestId" type="text" readonly tabindex="-1"><small>重试沿用同一键以避免重复入队；新实验请点“换新键”。</small></label>
+<div class="rlActions"><button id="researchPlan" type="button">计划预览 · 不写入</button><button id="researchEnqueue" type="button" class="primary">显式入队 · 不启动</button></div>
+<div class="rlMinor"><button id="researchNewKey" type="button">换新键</button><button id="researchClear" type="button">清空草稿</button></div>
+<div id="researchFormStatus" class="rlError" role="alert" hidden></div>
+</form>
+<div id="researchPreview" class="rlCard" hidden aria-labelledby="researchPreviewTitle"></div>
+</div>
+<div class="rlColumn">
+<div class="rlCard">
+<div class="rlCardHead"><h3>实验队列</h3><button id="researchRefresh" type="button">刷新当前项目</button></div>
+<small>仅显示服务端返回的记录。刷新只读列表；点击记录查看详情与样图。</small>
+<div id="researchList" class="rlList" aria-label="实验列表"></div>
+</div>
+<div id="researchDetail" class="rlCard" hidden aria-label="实验详情"></div>
+</div>
+</div>
+<div id="researchNotice" class="rlNotice" role="status" aria-live="polite"></div>
+</div>
+</dialog>
+<dialog id="discoveryDialog" class="p5dDialog" aria-labelledby="p5Title">
+<div class="p5dShell">
+<header class="p5dHead"><div><h2 id="p5Title">LoRA 发现 · 本地优先</h2><p>仅展示后端清洗后的候选。先查本地，缺口或明确要求时才由后端核验授权站点。</p></div><div class="p5dHeadActions"><button id="p5Refresh" type="button">刷新状态</button><button id="p5Close" type="button" aria-label="关闭 LoRA 发现面板">关闭 ×</button></div></header>
+<section class="p5dSafety" aria-label="可信授权与安全边界" role="note">
+<div class="p5dAuthLine"><span class="p5dEyebrow">可信授权范围</span><strong id="p5AuthMode">尚未读取</strong></div>
+<p id="p5AuthSites">尚未读取可信授权站点</p>
+<p id="p5AuthNote">页面不能授权或扩权。下载与研究入队由后端重新核验站点、逐候选批准、期限、容量、磁盘余量及实验预算；civitai.red 始终待核验，未接通。</p>
+</section>
+<div class="p5dBody">
+<form id="p5SearchForm" class="p5dCard p5dSearchCard" novalidate autocomplete="off">
+<div class="p5dCardHead"><h3>检索与筛选</h3><small>项目只读取当前工作台项目，不会从本面板写回创作参数。</small></div>
+<div class="p5dSearchGrid">
+<label class="p5dField p5dKeywordField">关键词<small>最多 12 个，用逗号分隔</small><input id="p5Keywords" type="text" maxlength="768" placeholder="例如：材质, 光影（仅本地合成词）" spellcheck="false"></label>
+<label class="p5dField">目标架构<small>可选，只用于筛选与后端兼容核验</small><select id="p5Architecture"><option value="">不限制架构</option><option value="sdxl">SDXL</option><option value="sd15">SD 1.5</option><option value="flux">FLUX</option><option value="krea2">Krea 2</option><option value="moss">Moss</option></select></label>
+<label class="p5dField">授权站点<small>仅列出可信状态返回的站点</small><select id="p5Site"><option value="">不指定（仅按后端可信名单）</option></select></label>
+</div>
+<div class="p5dChecks"><label><input id="p5OnlyCompatible" type="checkbox">只看兼容</label><label><input id="p5OnlyInstalled" type="checkbox">只看已安装</label></div>
+<div class="p5dSearchActions"><button id="p5Search" type="button" class="primary">本地优先搜索</button><button id="p5SearchRemote" type="button" disabled>明确搜索已授权站点</button></div>
+<p id="p5SearchHint" class="p5dHint">本地优先搜索默认不发 explicit，后端先查本地并按规则决定是否降级。明确远程搜索只在可信手动授权下可用。</p>
+</form>
+<div id="p5Notice" class="p5dNotice" role="status" aria-live="polite"></div>
+<section id="p5CompareSection" class="p5dCard" aria-labelledby="p5CompareTitle" hidden>
+<div class="p5dSectionHead"><div><h3 id="p5CompareTitle">候选比较 <span id="p5CompareCount" class="p5dCount">0 / 3</span></h3><small>最多同时比较 3 个候选。刷新后不再存在的候选会自动移出。</small></div><button id="p5CompareClear" type="button" class="p5dSmall">清空比较</button></div>
+<div id="p5Compare" class="p5dCompareWrap"></div>
+</section>
+<section class="p5dCard" aria-labelledby="p5LocalTitle">
+<div class="p5dSectionHead"><div><h3 id="p5LocalTitle">本地候选 <span id="p5LocalCount" class="p5dCount">本地候选 0 个</span></h3><small>本地模型只用于检索与比较，不是远程安装包。</small></div></div>
+<p id="p5Gap" class="p5dGap">本地缺口：等待本地检索结果。</p>
+<div id="p5LocalList" class="p5dList" aria-live="polite"></div>
+</section>
+<section class="p5dCard" aria-labelledby="p5RemoteTitle">
+<div class="p5dSectionHead"><div><h3 id="p5RemoteTitle">授权站点候选 <span id="p5RemoteCount" class="p5dCount">授权站点候选 0 个</span></h3><small>仅显示后端本次清洗并返回的候选，不展示地址或路径。</small></div></div>
+<p id="p5RemoteHint" class="p5dHint">尚未读取可信授权状态。</p>
+<div id="p5RemoteList" class="p5dList" aria-live="polite"></div>
+</section>
+<section class="p5dCard" aria-labelledby="p5InstalledTitle">
+<div class="p5dSectionHead"><div><h3 id="p5InstalledTitle">已安装 <span id="p5InstalledCount" class="p5dCount">已安装 0 个</span></h3><small>已安装候选可申请研究入队。仅提交队列申请，不触发 GPU、生成或自动推进。</small></div></div>
+<div id="p5InstalledList" class="p5dList" aria-live="polite"></div>
+</section>
+</div>
+<footer class="p5dFoot">本面板没有授权写入、站点管理、资源启动或自动推进能力。下载与研究入队均由后端按当前可信策略逐次复核。</footer>
+</div>
+</dialog>
+<dialog id="iterateDialog" class="p6Dialog" aria-labelledby="p6Title">
+<div class="p6Shell">
+<header class="p6Head"><div><h2 id="p6Title">一句话多轮创作 · 目标与策略回退</h2><p>用目标、预算与逐轮评价组织受控尝试。本面板只预览建议、登记目标和查看证据，不会直接推进、生成或采用策略。</p></div><div class="p6HeadActions"><button id="p6Refresh" type="button">刷新历史</button><button id="p6Close" type="button" aria-label="关闭多轮创作面板">关闭 ×</button></div></header>
+<div id="p6ConfigBanner" class="p6Banner" role="note"></div>
+<div class="p6Body">
+<section class="p6Card" aria-labelledby="p6NewTitle">
+<div class="p6CardHead"><div><h3 id="p6NewTitle">新建一句话目标</h3><small>当前项目：<strong id="p6Project">studio</strong>。项目只读取工作台，不在本面板改写。</small></div></div>
+<form id="p6Form" novalidate autocomplete="off">
+<label class="p6Field p6GoalField">创作目标<textarea id="p6Goal" rows="3" maxlength="2000" placeholder="例如：让合成角色的布料纹理更清晰，同时保持构图"></textarea><small>一句话说明目标，最多 2000 字。AI 只提出单项可验证建议，实际是否采用由用户决定。</small></label>
+<div class="p6BudgetGrid" role="group" aria-label="预算上限">
+<label class="p6Field">最多图片<small>1 至 1000000，单位：张</small><input id="p6MaxImages" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="例如 4"></label>
+<label class="p6Field">最多轮数<small>1 至 1000000，每轮至多一个样本</small><input id="p6MaxRounds" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="例如 3"></label>
+<label class="p6Field">最多秒数<small>正整数秒，预算上限</small><input id="p6MaxSeconds" type="number" inputmode="numeric" min="1" max="1000000000" step="1" placeholder="例如 120"></label>
+<label class="p6Field">最多字节<small>正整数，字节上限</small><input id="p6MaxBytes" type="number" inputmode="numeric" min="1" step="1" placeholder="例如 8388608"></label>
+<label class="p6Field">费用上限<small>整数微单位，默认 0</small><input id="p6MaxCost" type="number" inputmode="numeric" min="0" step="1" value="0"></label>
+<label class="p6Field">目标分数<small>0 至 100，用于停止判断</small><input id="p6TargetScore" type="number" inputmode="decimal" min="0" max="100" step="0.01" placeholder="例如 80"></label>
+<label class="p6Field">连续失败上限<small>1 至 1000000 的正整数，达到后停止</small><input id="p6MaxFailures" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="例如 2"></label>
+</div>
+<div class="p6FormActions"><button id="p6Plan" type="button">预览 AI 建议</button><button id="p6Start" type="button" class="primary">登记创作目标</button></div>
+<p class="p6Hint">“预览”只请求并展示后端建议；若后端只做预算校验，会明确提示未返回建议，不登记、不采用。“登记”只保存目标与预算，由可信宿主决定是否及何时推进；本面板不会调用 tick、模型或 GPU，也不会生成占位图。</p>
+</form>
+</section>
+<div id="p6Notice" class="p6Notice" role="status" aria-live="polite"></div>
+<section id="p6Preview" class="p6Card" aria-labelledby="p6PreviewTitle" hidden>
+<div class="p6CardHead"><div><h3 id="p6PreviewTitle">AI 建议预览</h3><small>建议、系统评估与用户采用分开显示。</small></div></div>
+<div id="p6PreviewBody"></div>
+</section>
+<div class="p6Workspace">
+<section class="p6Card p6HistoryCard" aria-labelledby="p6HistoryTitle">
+<div class="p6CardHead"><div><h3 id="p6HistoryTitle">本项目历史</h3><small>仅列出后端清洗后的记录摘要，点选后读取详情。</small></div></div>
+<div id="p6HistoryList" class="p6HistoryList" aria-live="polite"></div>
+</section>
+<section id="p6Detail" class="p6Card p6DetailCard" aria-label="多轮创作记录详情" hidden>
+<div id="p6DetailSummary"></div>
+<div class="p6ControlBar" role="group" aria-label="记录控制"><button id="p6Pause" type="button">暂停后续推进</button><button id="p6Resume" type="button">恢复可信推进</button><button id="p6Cancel" type="button" class="p6Danger">取消此记录</button></div>
+<p class="p6Hint">暂停、恢复与取消只提交控制请求；是否生效、是否派发下一轮及最终状态均由可信宿主复核。</p>
+<div id="p6Stop" class="p6Stop" role="note"></div>
+<div id="p6Adoption" class="p6Adoption"></div>
+<div class="p6DetailSection"><h4>最佳与各轮批量对比</h4><div id="p6RoundPicker" class="p6RoundPicker" role="group" aria-label="选择参与对比的轮次"></div><div id="p6Compare" class="p6Compare"></div></div>
+<div class="p6DetailSection"><h4>各轮修改依据与证据</h4><div id="p6Rounds" class="p6Rounds"></div></div>
+</section>
+</div>
+</div>
+<footer class="p6Foot">仅展示后端返回的安全字段。画面证据以作品证据 ID 标识，本面板不拼接图片地址、不伪造出图；合成评分不代表真实画质提升。</footer>
+</div>
+</dialog>
+<script type="module" src="app.js"></script></html>
+

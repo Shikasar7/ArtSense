@@ -1,0 +1,166 @@
+{
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "37",
+        0
+      ],
+      "filename_prefix": "studio23-moss"
+    }
+  },
+  "28": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "PornMaster_Moss_MIX_V2_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "29": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "30",
+        0
+      ],
+      "text": ""
+    }
+  },
+  "30": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3.5_9b_ultra_uncensored_heretic_int8_convrot.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    }
+  },
+  "31": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "38",
+        0
+      ],
+      "positive": [
+        "29",
+        0
+      ],
+      "negative": [
+        "36",
+        0
+      ],
+      "latent_image": [
+        "35",
+        0
+      ],
+      "seed": 893314176563448,
+      "steps": 8,
+      "cfg": 1,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1
+    }
+  },
+  "32": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    }
+  },
+  "35": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": 608,
+      "height": 816,
+      "batch_size": 1
+    }
+  },
+  "36": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "30",
+        0
+      ],
+      "text": ""
+    }
+  },
+  "37": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "31",
+        0
+      ],
+      "vae": [
+        "32",
+        0
+      ]
+    }
+  },
+  "38": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "inputs": {
+      "model": [
+        "72",
+        0
+      ],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0,
+      "end_percent": 0.5
+    }
+  },
+  "72": {
+    "class_type": "JosiaLoraStack",
+    "inputs": {
+      "model": [
+        "28",
+        0
+      ],
+      "total_switch": true,
+      "cpu_offload": false,
+      "lora_count": 10,
+      "lora_name_1": "moss/moss_image_8_steps_lora.safetensors",
+      "lora_switch_1": true,
+      "strength_model_1": 1,
+      "strength_clip_1": 0,
+      "lora_name_2": "None",
+      "lora_switch_2": false,
+      "strength_model_2": 1,
+      "strength_clip_2": 0,
+      "lora_name_3": "None",
+      "lora_switch_3": false,
+      "strength_model_3": 1,
+      "strength_clip_3": 0,
+      "lora_name_4": "None",
+      "lora_switch_4": false,
+      "strength_model_4": 1,
+      "strength_clip_4": 0,
+      "lora_name_5": "None",
+      "lora_switch_5": false,
+      "strength_model_5": 1,
+      "strength_clip_5": 0,
+      "lora_name_6": "None",
+      "lora_switch_6": false,
+      "strength_model_6": 1,
+      "strength_clip_6": 0,
+      "lora_name_7": "None",
+      "lora_switch_7": false,
+      "strength_model_7": 1,
+      "strength_clip_7": 0,
+      "lora_name_8": "None",
+      "lora_switch_8": false,
+      "strength_model_8": 1,
+      "strength_clip_8": 0,
+      "lora_name_9": "None",
+      "lora_switch_9": false,
+      "strength_model_9": 1,
+      "strength_clip_9": 0,
+      "lora_name_10": "None",
+      "lora_switch_10": false,
+      "strength_model_10": 1,
+      "strength_clip_10": 0
+    }
+  }
+}

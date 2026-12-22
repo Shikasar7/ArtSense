@@ -1,0 +1,13 @@
+# Runtime user data & secrets (never commit)
+app/local-data/
+local-data/
+studio-openai-api.json
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+
+# Dependencies & OS artifacts
+node_modules/
+.DS_Store
+Thumbs.db

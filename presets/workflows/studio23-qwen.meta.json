@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "family": "qwen",
+  "version": 1,
+  "title": "Qwen Image 2.1 骨干",
+  "description": "纯文本时由空潜空间采样，原图编辑时切换到 TextEncodeQwenImage21 的参考潜空间。",
+  "supportsEdit": true
+}

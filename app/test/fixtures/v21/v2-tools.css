@@ -1,0 +1,9 @@
+.v2Settings{max-width:94vw;width:700px;max-height:88vh;padding:22px;overflow:auto;background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:18px}
+.v2Settings p{line-height:1.6;color:var(--muted)}
+.v2Between{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.v2Between h2{margin:0}
+.v2Route{display:grid;gap:8px;grid-template-columns:100px 1fr 3fr auto;align-items:center;margin:12px 0}
+.v2Route input{width:100%;min-width:0}
+.v2Canvas{color:inherit;text-decoration:none;font-size:13px;white-space:nowrap;padding:6px}
+@media(max-width:600px){.v2Route{grid-template-columns:1fr auto}.v2Route input{grid-column:1/-1}.v2Route button{grid-column:2;grid-row:1}}
+main.gallery #canvas,main.gallery #rail{display:none!important} body>header nav{flex-wrap:wrap} body>header nav button{padding-inline:10px} #v2Tools:empty{display:none}

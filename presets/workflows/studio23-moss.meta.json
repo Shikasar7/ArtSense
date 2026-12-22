@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "family": "moss",
+  "version": 1,
+  "title": "MOSS 文生图骨干",
+  "description": "固定已验证 8 步加速槽位，保留跳过层引导与 EmptyFlux2LatentImage 采样链。",
+  "accelerated": true
+}
