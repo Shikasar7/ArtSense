@@ -135,4 +135,8 @@ node install-antigravity.mjs
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源，欢迎提交 Issue 与 PR，一起完善更多公开模型架构指纹与通用工作流！
+本项目主体基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源：你可以自由使用、修改和分发本项目，但任何基于本项目的修改或衍生分发版本也必须以 GPL-3.0 开源。
+
+其中 `app/engine/` 内置的 ComfyUI 基础引擎组件保留其原有 [MIT License](app/engine/LICENSE)（Copyright (c) 2026 YuChenLiao）。
+
+欢迎提交 Issue 与 PR，一起完善更多公开模型架构指纹与通用工作流！
