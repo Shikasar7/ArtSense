@@ -4,7 +4,7 @@ import {dailyPlan} from './lib/v1-daily.mjs'
 import {displayModels,projectStudy} from './lib/p7-context.mjs'
 import {openMemory,projectName,fingerprint} from './lib/memory.mjs'
 import {findRequest,recoverJobs,reconcileJob} from './lib/recovery.mjs'
-import {localService} from './service.js'
+import {localService,resolveComfyUrl} from './service.js'
 import {helpers} from './assist.js'
 import {sample} from './progress.js'
 import {describe,configure,checkLoras} from './loras.js'
@@ -439,7 +439,7 @@ export function studio({
  root=fileURLToPath(new URL('./local-data/',import.meta.url)),
  workflows=path.join(root,'workflows'),
  skills=path.join(os.homedir(),'.dsh','skills'),atlas='E:/female-appearance-atlas',bank='E:/prompt-workbench-1.5.3',
- client=new ComfyClient({baseUrl:'http://127.0.0.1:8188'}),
+ client=new ComfyClient({baseUrl:resolveComfyUrl()}),
  service=client instanceof ComfyClient?localService:null,
  models,vision,visionOptions,researchOptions,discoveryOptions,iterationOptions,dshVision,
   modelKnowledge:knowledgeAdapter,sharedLearning:sharedLearningAdapter,combinationGuide:combinationGuideAdapter,

@@ -213,6 +213,10 @@
     if (!statusButton) return
     try {
       const reply = await callApi('health', null)
+      const canvas = svc.querySelector?.('a')
+      if (canvas && typeof reply.baseUrl === 'string' && /^https?:\/\//i.test(reply.baseUrl)) {
+        canvas.href = reply.baseUrl.replace(/\/+$/, '') + '/'
+      }
       statusButton.textContent = reply.online ? '● 在线' : reply.canStart ? '启动 ComfyUI' : reply.state === 'starting' ? '正在启动…' : '检查服务'
       statusButton.dataset.online = reply.online ? 'yes' : 'no'
       statusButton.title = String(reply.message || 'ComfyUI 服务状态')

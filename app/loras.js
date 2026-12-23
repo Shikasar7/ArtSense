@@ -1,4 +1,5 @@
 import {validateVarsSet} from './lib/guard.mjs'
+import {resolveComfyUrl} from './service.js'
 
 const STACK_SLOT_LIMIT = 10
 
@@ -106,10 +107,11 @@ function loraOptions(input) {
   return Array.isArray(options) ? options : []
 }
 
-export async function listLoras() {
+export async function listLoras(baseUrl) {
+  const url = resolveComfyUrl(baseUrl)
   const nodes = ['JosiaLoraStack', 'LoraLoader']
   const results = await Promise.allSettled(nodes.map(async node => {
-    const res = await fetch(`http://127.0.0.1:8188/object_info/${node}`, {
+    const res = await fetch(`${url}/object_info/${node}`, {
       signal: AbortSignal.timeout(4000),
       redirect: 'error',
     })

@@ -13,7 +13,7 @@ function uniqueBy(items, keyOf) {
  * Network failure is a soft skip (checked:false); missing classes/models is a hard failure (checked:true, ok:false).
  */
 export async function verifyGraphOnComfy(graph, options = {}) {
-  const baseUrl = String(options.baseUrl || options.comfyuiUrl || 'http://127.0.0.1:8188').replace(/\/+$/, '');
+  const baseUrl = String(options.baseUrl || options.comfyuiUrl || process.env.COMFYUI_URL || 'http://127.0.0.1:8188').trim().replace(/\/+$/, '') || 'http://127.0.0.1:8188';
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const timeoutMs = Math.max(200, Number(options.timeoutMs) || 3000);
   const base = { checked: false, reachable: false, ok: false, missing_classes: [], missing_models: [], classes_checked: 0, models_checked: 0, warnings: [], url: baseUrl + '/object_info' };
