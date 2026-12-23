@@ -1,6 +1,6 @@
 {
   "name": "art-sense",
   "displayName": "知画 · ArtSense",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "知画 · ArtSense — 省心托管、AI 自动挑搭配、越用越懂你的本地 ComfyUI 共创画台与作品库。支持独立运行、DSH Desktop 以及 Antigravity、Codex、Claude Code、Cursor 等所有 MCP Agent。"
 }

@@ -7,7 +7,7 @@
 它**不绑定某一个特定客户端**——你可以将它作为：
 - **独立网页画台**直接运行（零 Agent 依赖）；
 - **DSH Desktop** 生态工作台协同使用（与本机 `local-data` 互通）；
-- **Antigravity 插件**一键安装（10 个开箱即用工具）；
+- **Antigravity 插件**一键安装（11 个开箱即用工具）；
 - **Codex / Claude Code / Cursor / Cline / 任何支持标准 MCP（stdio）的 Agent** 的本地生图后端。
 
 你只需要用自然语言说出画面想法，其余的**底模选择、LoRA 权重搭配、工作流编排、安全护栏、局部精修、高清超分、作品归档与审美经验沉淀**全部交给「知画」自动完成。
@@ -45,20 +45,21 @@
 
 ---
 
-## 通用 MCP 工具一览（10 个）
+## 通用 MCP 工具一览（11 个）
 
-所有支持 MCP（stdio）的 Agent（Antigravity、Codex、Claude Code、Cursor 等）接入后均可调用以下工具：
+所有支持 MCP（stdio）的 Agent（Antigravity、DSH、Codex、Claude Code、Cursor 等）接入后均可调用以下工具：
 
 | 工具名 | 用途 |
 | :--- | :--- |
-| `studio_plan` | 只读规划生图方案（自动检索项目经验、选底模与 LoRA） |
-| `studio_generate` | 提交生图方案、查询进度或核对中断任务 |
-| `studio_local_edit` | 零成本多模态局部改图（看图出轮廓 → 本地渲染羽化遮罩 → 生成改图方案） |
-| `studio_upscale` | 本地高清超分放大（SeedVR2 等，支持 `info / list / start / status / cancel`） |
-| `studio_gallery` | 按项目聚合或按关键词检索本地作品库 |
+| `studio_plan` | 只读规划生图方案（自动检索项目经验、选底模与 LoRA，支持严格 Schema 显式锁定） |
+| `studio_generate` | 提交生图、查进度或核对中断任务（支持 `waitSeconds` 自动等待与 `waitIfBusy` 排队防撞锁） |
+| `studio_image` | 直看作品原图（自动识别作品库 SHA-256 / Studio ID / 超分图，直接返回尺寸与内联图块） |
+| `studio_local_edit` | 零成本多模态局部改图（`studio_image` 看图出轮廓 → 本地渲染羽化遮罩 → 生成改图方案） |
+| `studio_upscale` | 本地高清超分放大（SeedVR2 等，支持 `info / list / start / status / cancel` 与 `waitSeconds`） |
+| `studio_gallery` | 按项目聚合、关键词检索或按 `project` 精准拉取单个项目的全部作品 |
 | `studio_gallery_scan` | 触发作品库重新扫描（自动过滤质检裁切图） |
-| `studio_review` | 记录或撤回采纳 / 保留 / 淘汰反馈，持续沉淀审美经验 |
-| `studio_models` | 按关键词检索本地已登记的底模与 LoRA |
+| `studio_review` | 记录或撤回采纳 / 保留 / 淘汰反馈（自动兼容 Studio ID 与 64 位作品库 SHA-256） |
+| `studio_models` | 查询本地底模与 LoRA，或调用 `action: "scan"` 重新扫描新放入的模型 |
 | `studio_health` | 检查本机画台与 ComfyUI 健康状态（未启动时自动后台拉起） |
 | `studio_open_workbench` | 一键启动服务并在浏览器打开完整可视化画台 |
 
