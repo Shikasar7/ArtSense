@@ -7,6 +7,9 @@ studio-openai-api.json
 *.sqlite-wal
 *.log
 
+# Internal agent-team collaboration records (contains local paths and transcripts)
+.agent-team/
+
 # Dependencies & OS artifacts
 node_modules/
 .DS_Store

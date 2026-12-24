@@ -272,12 +272,12 @@
     var steps = Number(profile.steps);
     if (fixedAccelerator) {
       if (Number.isInteger(steps) && steps > 0) {
-        return "原生 Turbo 加速（固定加速件已关闭，沿用骨干 " + steps + " 步）";
+        return "原生 Turbo 加速（加速件未启用，沿用默认 " + steps + " 步）";
       }
-      return "原生 Turbo 加速（固定加速件已关闭，骨干步数未记录，不按名称推定）";
+      return "原生 Turbo 加速（加速件未启用，步数按模板默认）";
     }
-    if (Number.isInteger(steps) && steps > 0) return "原生 Turbo 加速（沿用骨干 " + steps + " 步）";
-    return "原生 Turbo 加速（骨干步数未记录，不按名称推定）";
+    if (Number.isInteger(steps) && steps > 0) return "原生 Turbo 加速（沿用默认 " + steps + " 步）";
+    return "原生 Turbo 加速（步数按模板默认）";
   }
 
   function isAcceleratorModel(model) {
@@ -491,7 +491,7 @@
         sourceBaseName: profileBaseNameLocal(profile),
         status: status,
         selectable: false,
-        reason: reason || "需通过真实换底模预检后启用",
+        reason: reason || "需换底模试算通过后启用",
         ownProfile: false
       });
     });
@@ -949,7 +949,15 @@
       familyAuto: Boolean(raw.familyAuto),
       accelerated: Boolean(raw.accelerated),
       rounds: Math.round(clamp(raw.rounds == null ? c2.budget : raw.rounds, 1, 4, c2.budget)),
-      optimizedText: Boolean(raw.optimizedText != null ? raw.optimizedText : (c2.override && effective !== original))
+      optimizedText: Boolean(raw.optimizedText != null ? raw.optimizedText : (c2.override && effective !== original)),
+      // 方案来源：有后端 /plan 原值时标签一律用后端字段；本机 c2-policy 只作
+      // 「参考」提示，提交计划以服务端为准。
+      planSource: raw.planSource === "backend" ? "backend" : "local",
+      planSourceLabel: raw.planSourceLabel != null
+        ? String(raw.planSourceLabel)
+        : (raw.planSource === "backend" ? "服务端方案" : "本机参考"),
+      planSignature: raw.planSignature != null ? String(raw.planSignature) : "",
+      backendPlan: raw.backendPlan && typeof raw.backendPlan === "object" ? raw.backendPlan : null
     };
   }
 
@@ -1122,14 +1130,49 @@
   }
 
   function openPanel(key) {
+    var options = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object"
+      ? arguments[1]
+      : undefined;
     if (window.B && typeof window.B.open === "function") {
-      return window.B.open(key);
+      return options ? window.B.open(key, options) : window.B.open(key);
     }
     if (window.P && typeof window.P.open === "function") {
-      return window.P.open(key);
+      return options ? window.P.open(key, options) : window.P.open(key);
     }
     toast("导航服务尚未就绪");
     return false;
+  }
+
+  // 扫描模型的唯一落点：设置的「模型目录」面板。控制台与画布两处入口必须一致，
+  // 否则同一句话在两个按钮上去到两个不同页面（建议 7 的残留）。
+  var MODEL_DIR_SETTINGS = Object.freeze({ focus: "model-dirs" });
+
+  function openModelDirectories() {
+    return openPanel("settings", MODEL_DIR_SETTINGS);
+  }
+
+  /** 手动锁定的项数（画幅只在自定义时可锁，和其它键同一口径）。 */
+  function lockedKeys() {
+    var locks = S().locks || {};
+    return Object.keys(LOCK_LABELS).filter(function (key) {
+      return Boolean(locks[key]);
+    });
+  }
+
+  /**
+   * 「高级」折叠摘要：参数被手动锁过时如实说明锁了几项 / 是否手动模式，
+   * 而不是永远写「模型、风格、采样与决策依据」。
+   */
+  function advancedSummary() {
+    var locked = lockedKeys();
+    var manualMode = S().mode === "手动" || ensureState().baseMode === "手动";
+    if (locked.length) {
+      return "已锁定 " + locked.length + " 项（" + locked.map(function (key) {
+        return LOCK_LABELS[key];
+      }).join("、") + "）";
+    }
+    if (manualMode) return "手动模式 · 参数不再由 AI 自动选择";
+    return "模型、风格、采样与决策依据";
   }
 
   function friendlyReason(plan, c2) {
@@ -1151,7 +1194,66 @@
       ? (plan.familyAuto ? "步数由后端系列规划决定" : "步数不可用")
       : plan.steps + " 步");
     parts.push(plan.acceleration || (c2.accel === "自动" ? "自动匹配" : c2.accel));
-    return parts.filter(Boolean).join(" · ");
+    var joined = parts.filter(Boolean).join(" · ");
+    // 只有本机参考时才明确标注「参考」，避免把本地 c2-policy 的结论当成提交方案。
+    if (plan.planSource !== "backend" && joined) return "参考 · " + joined;
+    return joined;
+  }
+
+  /**
+   * 计划标签：有后端 /plan 返回时逐字展示后端字段（steps / accelerated /
+   * acceleration / family / workflow / planSignature）；否则明确标注这只是
+   * 提交前「参考」的本机提示，最终方案以服务端返回为准。
+   */
+  function renderPlanLabel(plan) {
+    var backend = plan.backendPlan && typeof plan.backendPlan === "object" ? plan.backendPlan : null;
+    var source = plan.planSource === "backend" && backend ? "backend" : "local";
+    var fields = [];
+    if (source === "backend") {
+      if (backend.steps !== undefined) fields.push(["steps", String(backend.steps) + " 步"]);
+      if (backend.accelerated !== undefined) fields.push(["accelerated", backend.accelerated === true ? "已加速" : "未加速"]);
+      if (backend.acceleration !== undefined) fields.push(["acceleration", String(backend.acceleration)]);
+      if (backend.family !== undefined) fields.push(["family", String(backend.family)]);
+      if (backend.workflow !== undefined) fields.push(["workflow", String(backend.workflow)]);
+      if (backend.planSignature !== undefined) fields.push(["planSignature", String(backend.planSignature)]);
+    } else {
+      if (plan.steps != null) fields.push(["steps", String(plan.steps) + " 步"]);
+      if (plan.family) fields.push(["family", String(plan.family)]);
+      if (plan.workflow) fields.push(["workflow", String(plan.workflow)]);
+      if (plan.acceleration) fields.push(["acceleration", String(plan.acceleration)]);
+    }
+    var label = source === "backend" ? "服务端方案" : "参考（本机预估，提交以服务端为准）";
+    return '<div class="ct-plan-label is-' + source + '" data-ct-plan-label data-plan-source="' + source + '">'
+      + '<span class="ct-plan-source" data-ct-live="plan-source">' + esc(label) + "</span>"
+      + (fields.length
+        ? '<ul class="ct-plan-fields">' + fields.map(function (pair) {
+          return '<li data-plan-field="' + esc(pair[0]) + '"><span>' + esc(pair[0]) + "</span><strong>"
+            + esc(pair[1]) + "</strong></li>";
+        }).join("") + "</ul>"
+        : '<p class="ct-plan-empty">服务端返回计划后这里会显示真实步数、加速与工作流。</p>')
+      + "</div>";
+  }
+
+  /**
+   * 「参考」标记的唯一来源：本机 c2-policy 算出来的数字（步数、加速、工作流）
+   * 在拿到当前参数的后端 /plan 之前一律只是预估，必须在界面上说清楚。
+   */
+  function isLocalPlan(plan) {
+    return !(plan && plan.planSource === "backend" && plan.backendPlan);
+  }
+
+  function referencePrefix(plan) {
+    return isLocalPlan(plan) ? "参考 · " : "";
+  }
+
+  /**
+   * 步数依据：本机策略的结论要标「参考（本机预估）」，后端方案才逐字呈现。
+   */
+  function stepReasonText(plan) {
+    var reason = String(plan && plan.stepReason || "");
+    if (!reason) return "";
+    if (!isLocalPlan(plan)) return reason;
+    return "参考（本机预估）· " + reason;
   }
 
   function renderEnhanceMenu(c2) {
@@ -1295,6 +1397,7 @@
       + (optimized ? "已增强" : "原始需求") + "</span></div>"
       + '<p class="ct-reason" data-ct-live="reason">' + esc(reason) + "</p>"
       + '<p class="ct-tech-line" data-ct-live="tech" title="' + esc(technical) + '">' + esc(technical) + "</p>"
+      + renderPlanLabel(plan)
       + '<details class="ct-inline-details" data-ct-details="promptCompare"' + detailsOpen("promptCompare") + ">"
       + '<summary data-ct-focus="details-promptCompare"><span>依据与实际提示</span>'
       + '<i data-lucide="chevron-down" aria-hidden="true"></i></summary>'
@@ -1303,7 +1406,7 @@
       + esc(plan.detailReason || reason) + "</p></div>"
       + '<div class="ct-detail-block" data-ct-live="step-reason-block"'
       + (plan.stepReason ? "" : " hidden") + '><span>步数依据</span><p data-ct-live="step-reason">'
-      + esc(plan.stepReason || "") + "</p></div>"
+      + esc(stepReasonText(plan)) + "</p></div>"
       + '<div class="ct-detail-block"><span>工作流</span><p data-ct-live="workflow">'
       + esc(plan.workflow || "等待模板匹配") + "</p></div>"
       + '<div class="ct-detail-block"><span>锁定状态</span><p data-ct-live="locks">'
@@ -1537,12 +1640,38 @@
     var currentId = resolveBaseId(currentBase);
     var rows = filteredBaseRows();
     if (!rows.length) {
-      return '<p class="ct-empty">没有符合搜索或状态条件的底模。</p>';
+      // 空状态引导：一条路是去扫描模型，另一条是清掉筛选条件。
+      var noModelsAtAll = baseRows().length === 0;
+      var html = '<div class="ct-empty-block">'
+        + '<p class="ct-empty">' + (noModelsAtAll
+          ? "还没有扫到任何底模。先把模型目录加进「资源库」，再点一次「重新扫描模型」。"
+          : "没有符合当前搜索或状态条件的底模。") + "</p>";
+      if (noModelsAtAll) {
+        var presetCount = Array.isArray(S().entries) ? S().entries.length : 0;
+        html += '<div class="ct-empty-actions">'
+          + '<button type="button" data-ct-action="open-resources" data-ct-focus="empty-resources" class="ct-empty-primary">去资源库扫描</button>'
+          + "</div>"
+          + '<p class="ct-empty-note">' + (presetCount
+            ? "工作台已内置 " + presetCount + " 个预置工作流，扫描到模型后即可直接开画。"
+            : "还没有可用工作流；添加模型目录并扫描后会自动出现预置工作流。") + "</p>";
+      } else {
+        html += '<div class="ct-empty-actions">'
+          + '<button type="button" data-ct-action="clear-model-filter" data-ct-focus="empty-clear" class="ct-empty-primary">清除筛选条件</button>'
+          + "</div>";
+      }
+      return html + "</div>";
     }
     return rows.map(function (row, index) {
       var name = baseName(row);
       var current = name === currentBase || (currentId && String(row.id || "") === currentId);
-      var meta = [row.family || "架构未确认", row.accelerated ? "加速底模" : "普通底模"].filter(Boolean).join(" · ");
+      // 模型卡片展示真实识别到的架构名；识别不到时明确说明来源，而不是只写"未确认"。
+      var rawFamily = String(row.family || "").trim();
+      var knownFamily = rawFamily && rawFamily.toLowerCase() !== "unknown" && rawFamily !== "自动";
+      var family = knownFamily ? familyLabel(rawFamily) : "";
+      var meta = [
+        family ? "架构：" + family : "架构：待识别（扫描模型后自动判断）",
+        row.accelerated ? "加速底模" : "普通底模",
+      ].filter(Boolean).join(" · ");
       return '<div class="ct-model-row' + (current ? " is-current" : "") + '">'
         + '<div class="ct-model-row-head"><strong title="' + esc(name) + '">' + esc(name) + "</strong>"
         + statusBadge(row.status) + (current ? '<span class="ct-current-tag">当前</span>' : "") + "</div>"
@@ -1581,10 +1710,10 @@
   function renderPreflightSummary(result, row) {
     if (!result) return "";
     if (result.ok) {
-      return '<p class="ct-preflight-line is-ok" role="status">预检通过：'
+      return '<p class="ct-preflight-line is-ok" role="status">检查通过：'
         + esc(result.reason || "已加入可运行候选") + "</p>";
     }
-    return '<p class="ct-preflight-line is-error" role="alert">预检未通过：'
+    return '<p class="ct-preflight-line is-error" role="alert">检查未通过：'
       + esc(result.error || "未能安全替换底模") + "</p>"
       + renderWorkflowSearchLink(row, "preflight-" + String(result.workflow || ""));
   }
@@ -1610,7 +1739,7 @@
         action = '<button class="ct-small-btn ct-preflight-btn" type="button" data-ct-action="preflight-adapt" '
           + 'data-workflow="' + esc(row.id) + '" data-base-id="' + esc(row.baseId) + '" '
           + 'data-source-base-id="' + esc(row.sourceBaseId || "") + '" data-ct-focus="preflight-' + index + '"'
-          + (busy ? " disabled" : "") + ">" + (busy ? "预检中…" : "预检并适配") + "</button>";
+          + (busy ? " disabled" : "") + ">" + (busy ? "检查中…" : "检查并适配") + "</button>";
       } else if (row.selectable !== false) {
         action = row.id === currentWorkflow
           ? '<span class="ct-current-tag">当前工作流</span>'
@@ -1679,10 +1808,10 @@
         detail += " 生成前请重新选择可用工作流。";
       }
     } else if (statusText === "待适配") {
-      detail = row.reason || "需先通过真实换底模预检，通过后才会加入可用候选。";
+      detail = row.reason || "需先通过真实换底模试算，通过后才会加入可用候选。";
     } else if (statusText === "兼容") {
       detail = row.adapted
-        ? "适配档案已通过同架构换底模预检，可复用。"
+        ? "适配档案已通过同架构换底模试算，可复用。"
         : "工作流与当前底模兼容，可执行。";
     } else {
       detail = "模板版本与真实目录已核对，可直接执行。";
@@ -1703,11 +1832,11 @@
     var key = state.lastPreflightKey;
     var stored = key && state.preflightResults[key];
     if (!stored) {
-      return '<p class="ct-preflight-empty">换底模前会先调用真实预检；通过后才加入可运行候选，不会直接生成图片。</p>';
+      return '<p class="ct-preflight-empty">换底模前会先调用真实检查；通过后才加入可运行候选，不会直接生成图片。</p>';
     }
     var row = baseRowFor(stored.baseId) || baseRowFor(S().base);
     return '<div class="ct-preflight-result">'
-      + '<strong>换底模预检 · ' + esc(stored.workflow) + "</strong>"
+      + '<strong>换底模试算 · ' + esc(stored.workflow) + "</strong>"
       + renderPreflightSummary(stored.result, row)
       + "</div>";
   }
@@ -1740,7 +1869,7 @@
     var parts = [];
     parts.push("当前系列：" + label + "。");
     if (!hasTemplate) {
-      parts.push("该系列尚无本地模板档案，将按系列搭建；后端已有四个默认骨干可承接自动规划。");
+      parts.push("该系列尚无本地模板档案，将按系列搭建；后端已准备好四个默认工作流，可直接承接自动规划。");
     } else {
       parts.push("已筛选同系列底模与全部普通 LoRA，默认自动工作流。");
     }
@@ -1796,7 +1925,7 @@
       });
       if (!familyRows.length) {
         return '<p class="ct-model-note">' + esc(familyLabel(activeFamily))
-          + " 系列暂无本地底模档案，将按系列搭建；后端四个默认骨干可承接自动规划。</p>";
+          + " 系列暂无本地底模档案，将按系列搭建；后端已准备好四个默认工作流，可直接承接自动规划。</p>";
       }
       if (S().c2 && S().c2.baseMode !== "手动") {
         return '<p class="ct-model-note">' + esc(familyLabel(activeFamily))
@@ -1809,7 +1938,7 @@
     }
     var note = "";
     if (row.status === "待适配") {
-      note = "当前底模暂无已验证模板，可从同架构来源预检适配；适配前不会直接执行。";
+      note = "当前底模暂无已验证模板，可从同架构来源检查适配；适配前不会直接执行。";
     } else if (row.status === "冲突") {
       note = "当前底模存在安全或档案冲突：" + (row.reason || "无法安全绑定");
     } else {
@@ -1827,7 +1956,7 @@
     });
     if (!selectable.length) {
       var message = state.loraFilter === "conflict"
-        ? "冲突普通 LoRA 不可加入槽位"
+        ? "冲突的普通 LoRA 不能叠加"
         : (loraInfoForBase(false).length ? "没有符合搜索或筛选的普通 LoRA" : "当前底模暂无可用同架构普通 LoRA");
       return '<option value="">' + esc(message) + "</option>";
     }
@@ -1846,7 +1975,7 @@
     });
     var untested = all.filter(function (item) { return item.tested !== true; }).length;
     var countText = all.length
-      ? "同架构普通 LoRA 共 " + all.length + " 个，其中未测试 " + untested + " 个；全部可选，支持多槽位。"
+      ? "同架构普通 LoRA 共 " + all.length + " 个，其中未测试 " + untested + " 个；全部可选，可一次叠加多个。"
       : "当前底模架构暂无可用普通 LoRA。";
     var conflictHtml = conflicts.length
       ? '<div class="ct-lora-conflicts"><span>冲突普通 LoRA（不可选用）</span>'
@@ -1961,7 +2090,7 @@
           ].filter(Boolean).join(" · ");
           return '<li class="ct-special-row"><div class="ct-special-head"><strong title="' + esc(item.name) + '">'
             + esc(item.name) + "</strong>" + statusBadge(item.status, badge) + "</div>"
-            + '<span class="ct-special-meta">' + esc(detail || "不可加入普通风格槽位") + "</span></li>";
+            + '<span class="ct-special-meta">' + esc(detail || "不能作为普通风格叠加") + "</span></li>";
         }).join("") + "</ul></div>";
     }
     var html = group("加速模型", "这里只列出当前配置或当前作品实际启用的加速组件与底模；未启用项不展示。", accelerators, "加速")
@@ -2050,7 +2179,7 @@
       + 'data-ct-focus="lora-filter" aria-label="普通 LoRA 状态筛选">' + loraFilterHtml + "</select></label></div>"
       + '<div class="ct-lora-list" id="ctLoraList">' + renderLoraRows() + "</div>"
       + '<div class="ct-lora-add-region" id="ctLoraAddArea">' + renderLoraAddArea() + "</div>"
-      + '<p class="ct-lora-note">普通 LoRA 可连续添加多个槽位并分别调整权重；技术或加速模型不会进入普通槽位。'
+      + '<p class="ct-lora-note">普通 LoRA 可以叠加多个并分别调权重；技术或加速模型不会出现在这里。'
       + (activeFamily && c2.baseMode !== "手动" ? "手动添加同系列 LoRA 会自动切换为手动选底模。" : "")
       + "</p></div>"
       + '<div class="ct-special-models" id="ctSpecialModels">' + renderSpecialModels() + "</div>"
@@ -2073,12 +2202,21 @@
     }).join("");
   }
 
-  function renderManual() {
+  /**
+   * 「手动参数」摘要里的步数在提交前同样是本机策略算出来的，
+   * 所以要跟其它本地数字用同一条「参考」规则（B-10）。
+   */
+  function manualSummary(steps, count, seed, plan) {
+    return referencePrefix(plan) + (steps == null ? "步数不可用" : steps + " 步")
+      + " · " + count + " 张 · " + (seed ? "种子 " + seed : "随机种子");
+  }
+
+  function renderManual(plan) {
     var studio = S();
     var steps = studio.steps == null ? null : Math.round(clamp(studio.steps, 1, 150, 24));
     var count = Math.round(clamp(studio.count, 1, 4, 1));
     var seed = String(studio.seed == null ? "" : studio.seed);
-    var summary = (steps == null ? "步数不可用" : steps + " 步") + " · " + count + " 张 · " + (seed ? "种子 " + seed : "随机种子");
+    var summary = manualSummary(steps, count, seed, plan);
     return '<details class="ct-card ct-details" data-ct-details="manual"' + detailsOpen("manual") + ">"
       + '<summary class="ct-details-summary" data-ct-focus="details-manual">'
       + '<span class="ct-summary-icon"><i data-lucide="sliders-horizontal" aria-hidden="true"></i></span>'
@@ -2111,12 +2249,23 @@
     var focusDescriptor = captureFocus();
     var plan = readPlan(true);
     var c2 = ensureState();
-    var html = renderPrompt(plan, c2)
-      + renderQuick(plan, c2)
+    // 创作页默认只保留「需求 + 画幅 + 生成」；其余（AI 决策、策略、模型、参数）
+    // 统一收进「高级」，需要时再展开，避免首屏被开发细节淹没。
+    var advanced = '<details class="ct-card ct-details ct-advanced" data-ct-details="advanced"' + detailsOpen("advanced") + ">"
+      + '<summary class="ct-details-summary" data-ct-focus="details-advanced">'
+      + '<span class="ct-summary-icon"><i data-lucide="sliders-horizontal" aria-hidden="true"></i></span>'
+      + '<span class="ct-summary-copy"><strong>高级</strong>'
+      + '<span data-ct-summary="advanced">' + esc(advancedSummary()) + '</span></span>'
+      + '<i class="ct-chevron" data-lucide="chevron-down" aria-hidden="true"></i></summary>'
+      + '<div class="ct-advanced-body">'
       + renderAi(plan, c2)
       + renderStrategy(plan, c2)
       + renderModel(c2)
-      + renderManual();
+      + renderManual(plan)
+      + "</div></details>";
+    var html = renderPrompt(plan, c2)
+      + renderQuick(plan, c2)
+      + advanced;
     if (root && root.childElementCount) scheduleRestore(scrollTop, focusDescriptor);
     window.setTimeout(paintIcons, 0);
     return html;
@@ -2208,7 +2357,7 @@
     var stepBlock = root.querySelector('[data-ct-live="step-reason-block"]');
     if (stepBlock) {
       stepBlock.hidden = !plan.stepReason;
-      setText('[data-ct-live="step-reason"]', plan.stepReason || "");
+      setText('[data-ct-live="step-reason"]', stepReasonText(plan));
     }
     setText('[data-ct-live="original"]', plan.original || "尚未填写");
     setText('[data-ct-live="effective"]', plan.effective || "尚未填写");
@@ -2225,7 +2374,8 @@
     setText('[data-ct-summary="model"]', (baseName(studio.base) || "未选择底模")
       + (currentBaseRow && currentBaseRow.status ? " · " + currentBaseRow.status : "")
       + " · " + loraSummary());
-    setText('[data-ct-summary="manual"]', (steps == null ? "步数不可用" : steps + " 步") + " · " + count + " 张 · " + (seed ? "种子 " + seed : "随机种子"));
+    setText('[data-ct-summary="manual"]', manualSummary(steps, count, seed, plan));
+    setText('[data-ct-summary="advanced"]', advancedSummary());
     setSelectValue('[data-ct-change="ratio"]', c2.ratio);
     setSelectValue('[data-ct-change="mp"]', c2.mp);
     root.querySelectorAll('[data-ct-action="use-purpose"]').forEach(function (button) {
@@ -2298,6 +2448,28 @@
   function validFamilyValue(value) {
     var text = String(value == null ? "" : value);
     return FAMILY_OPTIONS.some(function (option) { return option.value === text; }) ? text : "自动";
+  }
+
+  /**
+   * 把系列筛选恢复成「AI 自动」。只在本地清筛选时使用：真实切换系列还要连带
+   * 处理底模与 LoRA 的兼容性，那条路径仍然走 `applyFamilyChoice`。
+   */
+  function clearFamilyFilter() {
+    if (!selectedFamily()) return;
+    ensureState().family = "自动";
+  }
+
+  /** 「清除筛选条件」：搜索词、状态、LoRA 过滤与系列筛选一起复位。 */
+  function clearModelFilters() {
+    state.loraSearch = "";
+    state.loraFilter = "all";
+    state.modelSearch = "";
+    state.modelStatus = "";
+    state.workflowSearch = "";
+    state.workflowStatus = "";
+    // filteredBaseRows 仍在按 activeFamily 过滤，只清搜索词会留下空列表。
+    clearFamilyFilter();
+    saveOnly();
   }
 
   function applyFamilyChoice(value) {
@@ -2476,7 +2648,7 @@
       return;
     }
     if (row && row.selectable === false) {
-      toast(row.reason || (row.status === "待适配" ? "请先通过换底模预检，再选用该工作流" : "该工作流存在冲突，不能选用"));
+      toast(row.reason || (row.status === "待适配" ? "请先通过换底模试算，再选用该工作流" : "该工作流存在冲突，不能选用"));
       return;
     }
     if (row && currentBase && row.baseName && String(row.baseName) !== currentBase) {
@@ -2527,7 +2699,7 @@
     updateModelParts();
     var result;
     if (typeof helper.preflightAdaptation !== "function") {
-      result = { ok: false, error: "真实预检接口尚未就绪" };
+      result = { ok: false, error: "真实检查接口尚未就绪" };
     } else {
       try {
         result = await helper.preflightAdaptation({
@@ -2536,18 +2708,18 @@
           sourceBaseId: sourceBaseId
         });
       } catch (error) {
-        result = { ok: false, error: String(error && error.message || "换底模预检失败") };
+        result = { ok: false, error: String(error && error.message || "换底模试算失败") };
       }
     }
     if (!result || typeof result !== "object") {
-      result = { ok: false, error: "预检接口未返回有效结果" };
+      result = { ok: false, error: "检查接口未返回有效结果" };
     }
     state.preflighting = "";
     state.preflightResults[key] = { workflow: workflow, baseId: baseId, result: result };
     state.lastPreflightKey = key;
     updateModelParts();
-    if (result.ok) toast(result.reason || "换底模预检通过");
-    else toast("换底模预检未通过：" + (result.error || "无法安全适配"));
+    if (result.ok) toast(result.reason || "换底模试算通过");
+    else toast("换底模试算未通过：" + (result.error || "无法安全适配"));
   }
 
   async function runCheck() {
@@ -2609,6 +2781,16 @@
     }
     if (action === "open-flows") {
       openPanel("flows");
+      return;
+    }
+    // 空状态引导：没有模型时给出显式入口，而不是只说"没有可用底模"。
+    if (action === "open-resources") {
+      openModelDirectories();
+      return;
+    }
+    if (action === "clear-model-filter") {
+      clearModelFilters();
+      render();
       return;
     }
     if (action === "open-iterate") {
@@ -2798,7 +2980,8 @@
       var studio = S();
       var seed = String(studio.seed == null ? "" : studio.seed);
       var count = Math.round(clamp(studio.count, 1, 4, 1));
-      setText('[data-ct-summary="manual"]', (steps == null ? "步数不可用" : steps + " 步") + " · " + count + " 张 · " + (seed ? "种子 " + seed : "随机种子"));
+      setText('[data-ct-summary="manual"]', manualSummary(steps, count, seed, readPlan(false)));
+      setText('[data-ct-summary="advanced"]', advancedSummary());
       return;
     }
     if (target.matches("[data-ct-size]")) {
@@ -2848,7 +3031,8 @@
       var manualSeed = S().seed;
       var stepsValue = Math.round(clamp(S().steps, 1, 150, 24));
       var countValue = Math.round(clamp(S().count, 1, 4, 1));
-      setText('[data-ct-summary="manual"]', (S().steps == null ? "步数不可用" : stepsValue + " 步") + " · " + countValue + " 张 · " + (manualSeed ? "种子 " + manualSeed : "随机种子"));
+      setText('[data-ct-summary="manual"]', manualSummary(S().steps == null ? null : stepsValue, countValue, manualSeed, readPlan(false)));
+      setText('[data-ct-summary="advanced"]', advancedSummary());
     }
   }
 
@@ -3026,6 +3210,14 @@
     init: init,
     render: render,
     refreshLive: refreshLive,
+    // 仅供测试读取内部真实实现（计划标签 / 渲染），不用替身。
+    __test: {
+      normalizePlan: normalizePlan,
+      readPlan: readPlan,
+      techSummary: techSummary,
+      renderPlanLabel: renderPlanLabel,
+      render: render
+    },
     openEnhance: function (open) {
       state.menuOpen = open !== false;
       root = root || document.getElementById("thread");

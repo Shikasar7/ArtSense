@@ -28,12 +28,17 @@
 4. **整洁好逛的项目制作品库**
    - **按项目自动聚合**，优先选用你的**手动指定封面**或**成品拼图/总览对比图**作为项目封面，多图创作一目了然。
    - **自动过滤 AI 质检裁切图与临时检查图**，支持**隐藏已淘汰**、**项目重命名/合并**、**主题作品 / ComfyUI 输出 / 开发测试** 分类筛选，且保留完整参数溯源与一键复刻/续改。
+5. **清晰不绕弯的界面（v1.2.0）**
+   - 创作页首屏只保留「需求 + 画幅 + 生成」与「AI 强化 / 参考图」等直接入口，模型、风格、采样与决策依据统一收进「**高级**」，需要时再展开。
+   - 失败任务直接出现在画布上，写明「**生成失败 + 原因 + 处理办法**」并可一键重试，**不占用 v1/v2/v3 版本号**。
+   - 空状态会直接告诉你下一步：未扫到模型时给出「去资源库扫描」入口，并显示内置预置工作流数量；「检查服务」失败会弹窗说明原因与处理方式，而不是藏在悬停提示里。
+   - 模型卡片展示**真实识别到的架构名**；红色的「归档移除」收进卡片「更多」，避免误触。
 
 ---
 
 ## 页面功能介绍
 
-启动后在浏览器访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`（沿用历史兼容路由）即可进入五大核心页面：
+启动后在浏览器访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`（沿用历史兼容路由）即可进入五大核心页面。API 与 MCP 一律直连 `http://127.0.0.1:18944`（不要用 `localhost`：Node 的 fetch 在部分系统对 localhost 解析不一致）；用 localhost 打开页面时服务会以 **307** 跳到 127.0.0.1，POST 的方法与请求体不会丢失。
 
 | 页面模块 | 核心能力说明 |
 | :--- | :--- |
@@ -55,11 +60,11 @@
 | `studio_generate` | 提交生图、查进度或核对中断任务（支持 `waitSeconds` 自动等待与 `waitIfBusy` 排队防撞锁） |
 | `studio_image` | 直看作品原图（自动识别作品库 SHA-256 / Studio ID / 超分图，直接返回尺寸与内联图块） |
 | `studio_local_edit` | 零成本多模态局部改图（`studio_image` 看图出轮廓 → 本地渲染羽化遮罩 → 生成改图方案） |
-| `studio_upscale` | 本地高清超分放大（SeedVR2 等，支持 `info / list / start / status / cancel` 与 `waitSeconds`） |
+| `studio_upscale` | 本地高清超分放大（SeedVR2 7B 与通用 `upscale_models`，如 4x-UltraSharp / RealESRGAN；支持 `info / list / start / status / cancel` 与 `waitSeconds`） |
 | `studio_gallery` | 按项目聚合、关键词检索或按 `project` 精准拉取单个项目的全部作品 |
 | `studio_gallery_scan` | 触发作品库重新扫描（自动过滤质检裁切图） |
 | `studio_review` | 记录或撤回采纳 / 保留 / 淘汰反馈（自动兼容 Studio ID 与 64 位作品库 SHA-256） |
-| `studio_models` | 查询本地底模与 LoRA，或调用 `action: "scan"` 重新扫描新放入的模型 |
+| `studio_models` | 查询本地底模与 LoRA，`action: "scan"` 重新扫描新放入的模型（先入库可用、后台计算文件校验值），`action: "scan-state"` 查询扫描进度 |
 | `studio_health` | 检查本机画台与 ComfyUI 健康状态（未启动时自动后台拉起） |
 | `studio_open_workbench` | 一键启动服务并在浏览器打开完整可视化画台 |
 
@@ -79,7 +84,9 @@ cd ArtSense
 node app/local.js --open
 ```
 
-首次启动会自动将 `presets/` 中的社区预置工作流与模型知识卡导入 `app/local-data/`，并自动在浏览器打开画台。
+首次启动会自动将 `presets/` 中的社区预置工作流与模型知识卡导入数据目录（默认 `app/local-data/`，可用 `ARTSENSE_DATA_DIR` 指定），并自动在浏览器打开画台。
+
+**预置文件升级策略**：数据目录里的 `presets-manifest.json` 会记录每个预置文件导入时的 sha256。之后升级只替换「当前内容仍与上次记录一致」的文件；用户改过的预置原样保留，并在启动日志里列出。首次从没有标记文件的旧数据目录升级时，会先把旧预置备份到 `preset-backup/<时间戳>/` 再替换，避免继续使用 `workflowHash` 已失效的旧模板。参考图索引固定在数据目录的 `references/` 下，与素材上传、局部改图读写同一处。
 
 ### 方式二：接入 Antigravity 插件（一键安装）
 
@@ -97,7 +104,7 @@ node install-antigravity.mjs
 
 ### 方式三：接入 DSH Desktop
 
-- **共用数据与服务**：只要 DSH Desktop 或本画台任意一方正在监听 `127.0.0.1:18944`，另一方及 MCP Server 都会自动检测并直接复用，共用同一份 `local-data`、作品库与模型目录。
+- **共用数据与服务**：只要 DSH Desktop 或本画台任意一方正在监听 `127.0.0.1:18944`，另一方及 MCP Server 都会自动检测并直接复用，共用同一份数据目录（默认 `app/local-data/`）、作品库与模型目录。
 - **独立使用**：未打开 DSH Desktop 时，在画台 **设置 → AI 角色与服务** 配置任意兼容 OpenAI 的 API（DeepSeek / Gemini / OpenRouter / 本地 Ollama）即可完整运行全部 5 个 AI 角色。
 
 ### 方式四：接入其他 MCP Agent（Codex / Claude Code / Cursor / Cline 等）
@@ -125,12 +132,23 @@ node install-antigravity.mjs
 3. （可选）通过环境变量自定义 ComfyUI 路径与地址：
    - `COMFYUI_URL`：ComfyUI 接口地址（默认 `http://127.0.0.1:8188`）
    - `COMFYUI_ROOT`：本机 ComfyUI 根目录（如需画台自动拉起 ComfyUI）
+   - `COMFYUI_START_CMD`：自定义 ComfyUI 启动命令（没有秋叶整合包时可用；支持带引号的路径。`.bat`/`.cmd` 会自动用 `cmd.exe /d /s /c` 包装；未写 `--port` 时会自动补上 `COMFYUI_URL` 的端口）
+   - `ARTSENSE_DATA_DIR`：统一数据目录，让独立画台与 MCP 共用同一份作品、模型档案与反馈
+   - `ARTSENSE_ATLAS_DIR` / `ARTSENSE_PROMPT_BANK_DIR`：可选的本地素材库（图鉴索引 / 提示词库），未配置时静默关闭
 
 ---
 
 ## 隐私与安全说明
-- **100% 本地优先**：你的提示词、作品图、模型列表和数据库全部保存在本地 `app/local-data/`，不会上传到任何第三方服务器。
+- **100% 本地优先**：你的提示词、作品图、模型列表和数据库全部保存在本地数据目录（默认 `app/local-data/`，可用 `ARTSENSE_DATA_DIR` 指定），不会上传到任何第三方服务器。
+- **云端接口仅在自选时联网**：配置云端 AI 接口后，提示词与参考图会发送给你自行选择的模型服务商，用于扩写、视觉识别等能力；不配置时全部能力都在本机完成。
 - **密钥本地隔离**：独立 API 密钥保存在本地受限文件 `local-data/studio-openai-api.json` 中，前端界面不回传明文，且已被 `.gitignore` 严格排除。
+
+---
+
+## 已知限制（v1.2.0）
+
+- **通用放大模型真机实测**：`upscale_models` 路线（4× / 2× / 1.5× 精确缩放与执行前模型复核）已通过完整单元测试与代码核验；因当前发布实测机 ComfyUI 未安装通用放大模型（`UpscaleModelLoader.options` 为空），真机冒烟仅完整验证了 SeedVR2 超分路线。
+- **主创作页提交前自动 `/plan`**：主创作页在点击生成前暂未自动请求后端 `/plan` 预演，实验室与创作页提交前显示的步数/加速仍以本机策略预估（带参考标识）为准，实际执行参数以服务端规划为准。
 
 ---
 

@@ -4,15 +4,164 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { normalizeAccelIntent } from '../app/lib/b3-plan.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const STUDIO_ROOT = process.env.STUDIO_ROOT || path.resolve(HERE, '..', 'app')
 const STUDIO_ADDR = process.env.STUDIO_ADDR || '127.0.0.1:18944'
 const STUDIO_BASE = `http://${STUDIO_ADDR}/plugins/dsh-studio/`
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+
+/**
+ * 数据目录：ARTSENSE_DATA_DIR 非空时优先，让 MCP 与独立版共用同一份数据；
+ * 未配置时回退到 app/local-data。返回绝对路径，供子进程环境显式继承。
+ */
+export function artsenseDataDir(env = process.env, studioRoot = STUDIO_ROOT) {
+  const raw = env?.ARTSENSE_DATA_DIR
+  const cleaned = typeof raw === 'string' ? raw.trim() : ''
+  if (!cleaned || cleaned.includes('\0') || CONTROL.test(cleaned)) {
+    return path.resolve(studioRoot, 'local-data')
+  }
+  return path.resolve(cleaned)
+}
+
+const DATA_DIR = artsenseDataDir()
 // 使用稳定会话标识，避免 MCP 进程重启后导致 30 分钟有效期内的 planId 失效
 const SESSION_ID = process.env.ARTSENSE_SESSION_ID || 'artsense-mcp-default'
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
+
+const RATIO_TABLE = Object.freeze({
+  '1:1': [1024, 1024],
+  '2:3': [832, 1248],
+  '3:2': [1248, 832],
+  '3:4': [896, 1152],
+  '4:3': [1152, 896],
+  '9:16': [768, 1344],
+  '16:9': [1344, 768],
+  '4:5': [928, 1152],
+  '5:4': [1152, 928],
+  '21:9': [1536, 656],
+})
+
+export const SERVER_INFO = Object.freeze({name: 'art-sense', version: '1.2.0'})
+
+export function normalizeRatioKey(value) {
+  if (typeof value !== 'string') return null
+  // 必须整串匹配：否则 "-16:9" 会被当成 16:9，"1e3:2" 会被截成 3:2。
+  const match = /^(\d+(?:\.\d+)?)\s*[:：/]\s*(\d+(?:\.\d+)?)$/.exec(value.trim())
+  if (!match) return null
+  const left = Number(match[1])
+  const right = Number(match[2])
+  if (!Number.isFinite(left) || !Number.isFinite(right) || left <= 0 || right <= 0) return null
+  const label = `${left}:${right}`
+  if (RATIO_TABLE[label]) return label
+  const target = left / right
+  let best = null
+  let bestError = Infinity
+  for (const key of Object.keys(RATIO_TABLE)) {
+    const [w, h] = RATIO_TABLE[key]
+    const error = Math.abs(Math.log(target / (w / h)))
+    if (error < bestError) {
+      best = key
+      bestError = error
+    }
+  }
+  return bestError <= 0.02 ? best : null
+}
+
+/** 将 ratio 换算为 8 的倍数且 ≤ 4096 的 width/height；无法识别时返回 null。 */
+export function ratioToSize(ratio) {
+  const key = normalizeRatioKey(ratio)
+  if (!key) return null
+  const [width, height] = RATIO_TABLE[key]
+  const snap = value => Math.min(4096, Math.max(64, Math.round(value / 8) * 8))
+  return { ratio: key, width: snap(width), height: snap(height) }
+}
+
+const isRealSize = value => typeof value === 'number' && Number.isFinite(value) && value > 0
+// 对齐到 8 的倍数且限制在 64..4096，与 ratio 表同口径。
+const snapSize = value => Math.min(4096, Math.max(64, Math.round(value / 8) * 8))
+
+/**
+ * 按比例补齐缺失/无效的单边尺寸，有效的一边永不覆盖。
+ *
+ * - `{width:1024, height:0}` → 保留 1024，把 0 当无效高度，按 ratio 推出高度；
+ * - `{height:768, width:0}` → 保留 768，按 ratio 推出宽度；
+ * - 两边都没给 / 只有一边给了无效值 → 两边都按 ratio 表补齐（沿用原行为）；
+ * - 两边都有效，或未提供可识别的 ratio → 原样返回，不做任何改写。
+ *
+ * 只给了一边「有效值」而另一边压根没给时保持原样（不加另一维），避免覆盖调用方
+ * 只关心单边尺寸的既有语义。
+ */
+export function applyRatioDefaults(args = {}) {
+  if (!args || typeof args !== 'object') return args
+  const size = ratioToSize(args.ratio)
+  if (!size) return args
+  const widthOk = isRealSize(args.width)
+  const heightOk = isRealSize(args.height)
+  if (widthOk && heightOk) return args
+  const hasWidth = args.width !== undefined
+  const hasHeight = args.height !== undefined
+  // 单边推算用比例标签本身的比值（ratio 表的宽高已对齐过 8 的倍数，不等于精确比例）。
+  const [left, right] = size.ratio.split(':').map(Number)
+  if (widthOk) {
+    if (!hasHeight) return args
+    return { ...args, height: snapSize((args.width * right) / left) }
+  }
+  if (heightOk) {
+    if (!hasWidth) return args
+    return { ...args, width: snapSize((args.height * left) / right) }
+  }
+  // 两边都不有效（都没给，或显式给了 0 / 非法值）：整对按表补齐。
+  return { ...args, width: size.width, height: size.height }
+}
+
+const PLAN_SUMMARY_KEYS = Object.freeze([
+  'planId', 'hash', 'project', 'count', 'seed', 'prompt', 'negative',
+  'width', 'height', 'steps', 'family', 'modelSelection', 'modelApplied',
+  'modelReasons', 'workflowId', 'recipe', 'expires', 'blockers', 'missing',
+  'ok', 'reason', 'execution', 'accelerated', 'acceleration', 'coldStart',
+  'unverified', 'familyTrace', 'planSignature', 'effectivePrompt',
+])
+
+/**
+ * 精简 studio_plan 默认返回：保留规划关键字段，丢弃 workflow/slots 等大对象，
+ * 避免整张工作流图塞满模型上下文。
+ */
+export function summarizePlan(plan) {
+  if (!plan || typeof plan !== 'object') return plan
+  const summary = {}
+  for (const key of PLAN_SUMMARY_KEYS) {
+    if (plan[key] !== undefined) summary[key] = plan[key]
+  }
+  const args = plan.args && typeof plan.args === 'object' ? plan.args : null
+  // 真实 prepare 顶层用 workflow 表示模板 id；不要把它误写成 id，也不要
+  // 把整张工作流图（对象）塞进摘要。
+  const workflow = args?.workflow ?? plan.workflow ?? plan.template
+  if (typeof workflow === 'string' && workflow) summary.workflow = workflow
+  if (args) {
+    if (args.prompt !== undefined) summary.prompt = args.prompt
+    if (args.seed !== undefined) summary.seed = args.seed
+  }
+  // 真实 prepare 总是把规范化后的负面提示词放在计划顶层（空串也放），
+  // args.negative 只是给历史调用方留的兜底。
+  const negative = typeof plan.negative === 'string' ? plan.negative : args?.negative
+  if (typeof negative === 'string') summary.negative = negative
+  const effectivePrompt = args?.effectivePrompt ?? plan.effectivePrompt
+  if (typeof effectivePrompt === 'string') summary.effectivePrompt = effectivePrompt
+  if (summary.modelReasons && Array.isArray(summary.modelReasons)) {
+    summary.modelReasons = summary.modelReasons.slice(0, 8)
+  }
+  if (summary.modelSelection === null) summary.modelSelection = null
+  if (Array.isArray(summary.blockers) && summary.blockers.length) {
+    summary.blockers = summary.blockers.map(item => (item && typeof item === 'object'
+      ? { code: item.code, field: item.field, message: item.message }
+      : item))
+  }
+  summary.planTrimmed = true
+  return summary
+}
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -29,6 +178,14 @@ function apiTimeoutMs(route) {
   if (route === 'generate') return 90_000
   if (route === 'gallery-scan' || route === 'models') return 60_000
   return 15_000
+}
+
+// STUDIO_ADDR 允许 localhost，但 Node 的 fetch 在部分系统不会把它解析到
+// 127.0.0.1；网络失败时给出可直接照做的提示，避免只看到 "fetch failed"。
+function localhostHint() {
+  const match = /^(?:https?:\/\/)?localhost(?::(\d+))?/i.exec(String(STUDIO_ADDR || '').trim())
+  if (!match) return ''
+  return `（当前 STUDIO_ADDR=${STUDIO_ADDR}；请改用 127.0.0.1:${match[1] || '18944'}，例如 STUDIO_ADDR=127.0.0.1:${match[1] || '18944'}）`
 }
 
 async function isHealthy() {
@@ -54,13 +211,14 @@ async function ensureStudioRunning() {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
+    env: { ...process.env, ARTSENSE_DATA_DIR: DATA_DIR },
   })
   child.unref()
   for (let i = 0; i < 30; i += 1) {
     await sleep(400)
     if (await isHealthy()) return { started: true, healthy: true }
   }
-  throw new Error(`ArtSense 服务启动超时（${STUDIO_ADDR}），请检查 Node.js 版本（需 >= 22）或端口占用`)
+  throw new Error(`ArtSense 服务启动超时（${STUDIO_ADDR}），请检查 Node.js 版本（需 >= 22）或端口占用${localhostHint()}`)
 }
 
 async function studioApi(route, body = null) {
@@ -77,7 +235,13 @@ async function studioApi(route, body = null) {
     }
     init.body = JSON.stringify(body)
   }
-  const res = await fetch(`${STUDIO_BASE}${route}`, init)
+  let res
+  try {
+    res = await fetch(`${STUDIO_BASE}${route}`, init)
+  } catch (error) {
+    const code = error?.cause?.code || error?.code || ''
+    throw new Error(`无法连接知画服务 ${STUDIO_ADDR}${code ? `（${code}）` : ''}：${error?.message || error}${localhostHint()}`)
+  }
   const text = await res.text()
   let data
   try {
@@ -174,7 +338,7 @@ async function openWorkbenchInBrowser() {
   return { ok: true, url }
 }
 
-const TOOLS = [
+export const TOOLS = [
   {
     name: 'studio_health',
     description: '检查本地「知画 · ArtSense」服务与 ComfyUI 运行状态；若服务未运行会自动在后台启动。',
@@ -191,10 +355,29 @@ const TOOLS = [
       type: 'object',
       properties: {
         prompt: { type: 'string', description: '生图或改图的自然语言描述' },
+        negative: { type: 'string', description: '负面提示词（可选）。会随计划一起锁定，按 planId 提交时由服务端从计划恢复；要求更多负面词请重新规划。' },
         project: { type: 'string', description: '项目名称（不同项目的反馈与作品按项目分组，默认 studio）' },
         count: { type: 'number', description: '生成张数（1-8）' },
-        ratio: { type: 'string', description: '画面比例，如 2:3、3:4、1:1、16:9' },
+        ratio: { type: 'string', description: '画面比例，如 2:3、3:4、1:1、16:9。只为缺失或无效（含传 0）的一边补尺寸，显式给出的有效尺寸永远不会被覆盖；宽高都有效时本参数不生效。' },
+        width: { type: 'number', description: '画面宽度（可选，显式传入时优先于 ratio）' },
+        height: { type: 'number', description: '画面高度（可选，显式传入时优先于 ratio）' },
+        steps: { type: 'number', description: '采样步数（可选，显式覆盖速度档位推导；局部编辑与加速模板会按真实加速件校正）' },
+        speed: {
+          type: 'string',
+          enum: ['preview', 'standard', 'fine'],
+          description: '速度档位（可选，默认 standard）：preview 快速预览、standard 标准、fine 精细。显式 steps 优先。',
+        },
         workflow: { type: 'string', description: '指定工作流标识（可选）' },
+        family: {
+          type: 'string',
+          enum: ['krea2', 'moss', 'qwen', 'fibo2'],
+          description: '指定系列（可选）。与网页同一套规划：不传则按可用底模/模板与加速设置自动选择。',
+        },
+        accel: {
+          type: 'string',
+          enum: ['auto', 'native', 'accel'],
+          description: '加速偏好（可选，默认 auto）：auto 与网页默认一致，native 只走原生工作流，accel 优先已验证的加速工作流。',
+        },
         ignoreMemory: { type: 'boolean', description: '是否忽略历史记忆（可选）' },
         modelSelection: {
           type: 'object',
@@ -288,7 +471,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'scan'], description: 'list 查询模型（默认），scan 重新扫描本地新放进目录的模型与 LoRA' },
+        action: { type: 'string', enum: ['list', 'scan', 'scan-state'], description: 'list 查询模型（默认），scan 重新扫描本地新放进目录的模型与 LoRA（先入库立即可用，后台算指纹），scan-state 查询扫描/指纹进度' },
         q: { type: 'string', description: '搜索关键词（可选，空则返回概览）' },
         type: { type: 'string', description: '筛选类型：base / checkpoint / unet 或 lora（可选）' },
       },
@@ -337,7 +520,17 @@ const TOOLS = [
       properties: {
         action: { type: 'string', enum: ['info', 'list', 'start', 'status', 'cancel'], description: '操作类型' },
         imageId: { type: 'string', description: '作品编号（自动识别 64 位作品库 SHA-256 或 Studio image_id，list/start 时必填）' },
-        scale: { type: 'number', description: '放大倍数（如 2 或 4，start 时可选，默认 2）' },
+        scale: { type: 'number', description: '放大倍数（1.5、2 或 4，start 时可选，默认 2；非模型原生倍率时会用精确尺寸 ImageScale 收口）' },
+        engine: {
+          type: 'string',
+          enum: ['upscale-model', 'seedvr2-7b'],
+          description: '可选超分引擎（仅 start 生效）：upscale-model=通用放大模型（upscale_models），seedvr2-7b=SeedVR2 7B；不传时按倍率自动选择。可先用 action:info 查看 engines[].id 与 models[]。',
+        },
+        model: {
+          type: 'string',
+          maxLength: 512,
+          description: '可选放大模型文件名（仅 start 生效，必须来自 info 的 upscaleModels[].name，如 4x-UltraSharp.pth / RealESRGAN_x2plus.pth）；文件名未标注倍率的模型会按目标尺寸精确缩放。',
+        },
         jobId: { type: 'string', description: '超分任务编号（status/cancel 时必填）' },
         waitSeconds: { type: 'number', description: '可选等待秒数（0~180）：start 或 status 时等待超分完成' },
       },
@@ -366,6 +559,11 @@ const TOOLS = [
             type: 'array',
             items: { type: 'array', items: { type: 'number' } },
           },
+        },
+        family: {
+          type: 'string',
+          enum: ['qwen', 'fibo2', 'krea2', 'moss'],
+          description: '局部改图系列（可选）：不传时与网页一致，本机有 Qwen/FIBO2 时优先于 Krea 2。',
         },
         project: { type: 'string', description: '项目名称（可选）' },
       },
@@ -423,7 +621,7 @@ async function fetchStudioImage(imageId, sourceType = 'auto') {
   }
 }
 
-async function handleToolCall(name, args = {}) {
+export async function handleToolCall(name, args = {}) {
   switch (name) {
     case 'studio_health': {
       const boot = await ensureStudioRunning()
@@ -431,7 +629,14 @@ async function handleToolCall(name, args = {}) {
       return { ...health, autoStarted: boot.started, workbenchUrl: `${STUDIO_BASE}index.html` }
     }
     case 'studio_plan': {
-      return await studioApi('plan', { ...args, session: SESSION_ID, sessionId: SESSION_ID })
+      const planArgs = applyRatioDefaults({ ...args })
+      delete planArgs.session
+      delete planArgs.sessionId
+      // 与网页共用同一套规划输入：accel 归一化后随计划一起下发，
+      // 后端 chooseFamilyRoute 用同一个函数判定加速与步数。
+      if (planArgs.accel !== undefined) planArgs.accel = normalizeAccelIntent(planArgs.accel)
+      const plan = await studioApi('plan', { ...planArgs, session: SESSION_ID, sessionId: SESSION_ID })
+      return summarizePlan(plan)
     }
     case 'studio_generate': {
       const action = args.action
@@ -536,6 +741,10 @@ async function handleToolCall(name, args = {}) {
     case 'studio_models': {
       if (args.action === 'scan') {
         return await studioApi('models', { action: 'scan' })
+      }
+      if (args.action === 'scan-state') {
+        const reply = await studioApi('v2-settings', { action: 'model-scan-state' })
+        return reply?.scan ?? { scanning: false, phase: 'idle' }
       }
       const data = await studioApi('models')
       const models = Array.isArray(data?.models) ? data.models : []
@@ -661,10 +870,16 @@ async function handleToolCall(name, args = {}) {
       const rawId = String(args.imageId || '').trim()
       if (!rawId) throw new Error('list/start 需要提供 imageId')
       const sourceField = SHA256_RE.test(rawId) ? { galleryId: rawId } : { imageId: rawId }
+      const requestedEngine = typeof args.engine === 'string' ? args.engine.trim() : ''
+      const requestedModel = typeof args.model === 'string' ? args.model.trim() : ''
       const started = await studioApi('upscale', {
         action,
         ...sourceField,
-        ...(action === 'start' ? { scale: Number(args.scale) || 2 } : {}),
+        ...(action === 'start' ? {
+          scale: Number(args.scale) || 2,
+          ...(requestedEngine ? { engine: requestedEngine } : {}),
+          ...(requestedModel ? { model: requestedModel } : {}),
+        } : {}),
       })
       if (action === 'start' && waitSec > 0 && started?.jobId) {
         const deadline = Date.now() + waitSec * 1000
@@ -711,13 +926,26 @@ async function handleToolCall(name, args = {}) {
         editSource: { source: img.sourceType === 'gallery' ? 'gallery' : 'studio', id: img.imageId },
         mask: { source: 'reference', id: uploadData.id, polarity: 'white_edit' },
       }
+      // 系列选择与网页一致：显式传入时锁定，不传时后端按 Qwen → FIBO2 → Krea2 → MOSS 选可用系列。
+      if (args.family !== undefined) planBody.family = String(args.family).trim()
+      if (!planBody.family) delete planBody.family
       const plan = await studioApi('plan', planBody)
+      const planning = summarizePlan(plan)
+      // 只返回摘要与提交必需的少量字段，绝不把整张 workflow 图塞回模型上下文。
       return {
         maskId: uploadData.id,
         width: img.width,
         height: img.height,
         coverage: Number(coverage.toFixed(4)),
-        plan,
+        planId: planning.planId ?? null,
+        workflow: planning.workflow ?? null,
+        family: planning.family ?? plan?.family,
+        steps: planning.steps ?? plan?.steps,
+        accelerated: planning.accelerated === true,
+        acceleration: planning.acceleration ?? null,
+        modelUnverified: planning.unverified === true,
+        blockers: Array.isArray(planning.blockers) ? planning.blockers : [],
+        planning,
       }
     }
     default:
@@ -743,7 +971,7 @@ async function handleMessage(msg) {
         result: {
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'art-sense', version: '1.1.1' },
+          serverInfo: SERVER_INFO,
         },
       })
       return
@@ -795,15 +1023,18 @@ async function handleMessage(msg) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-rl.on('line', line => {
-  const trimmed = line.trim()
-  if (!trimmed) return
-  let parsed
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
-    return
-  }
-  void handleMessage(parsed)
-})
+const isCli = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
+if (isCli) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+  rl.on('line', line => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    let parsed
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    void handleMessage(parsed)
+  })
+}

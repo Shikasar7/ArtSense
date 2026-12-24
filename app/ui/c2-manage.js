@@ -361,7 +361,7 @@
         ['收件箱', data?.inboxCount || 0, '等待生成导入计划'],
       ]))
       if (manifest.scannedAt) {
-        summaryHost.append(h('p', { className: 'c2m-meta', text: '最近完整扫描：' + formatTime(manifest.scannedAt) + ' · 指纹 ' + shortHash(manifest.summary?.digest || manifest.scannedAt) }))
+        summaryHost.append(h('p', { className: 'c2m-meta', text: '最近完整扫描：' + formatTime(manifest.scannedAt) + ' · 校验值 ' + shortHash(manifest.summary?.digest || manifest.scannedAt) }))
       }
     }
 
@@ -373,9 +373,18 @@
         item.managed ? h('span', { className: 'c2m-badge', text: '受管目录' }) : h('span', { className: 'c2m-badge', text: '目录外' }),
       )
       const refs = Array.isArray(item.referencedBy) ? item.referencedBy : []
+      // 危险操作（红色「归档移除」）默认收进「更多」，卡片主区只留安全动作。
+      const morePanel = h('div', { className: 'c2m-more-panel', hidden: true },
+        button('归档移除', () => void createRemovePlan('archive', item), 'c2m-danger'),
+      )
+      const moreButton = button('更多', () => {
+        morePanel.hidden = !morePanel.hidden
+        moreButton.setAttribute('aria-expanded', morePanel.hidden ? 'false' : 'true')
+      }, 'c2m-ghost')
+      moreButton.setAttribute('aria-expanded', 'false')
       return h('article', { className: 'c2m-card' },
         h('div', { className: 'c2m-card-head' }, h('div', { className: 'c2m-card-title' }, h('strong', { text: cleanText(item.name, 220) }), badges)),
-        h('p', { className: 'c2m-meta', text: [item.family, item.size ? formatBytes(item.size) : '', '指纹 ' + shortHash(item.fingerprint)].filter(Boolean).join(' · ') }),
+        h('p', { className: 'c2m-meta', text: [item.family, item.size ? formatBytes(item.size) : '', '校验值 ' + shortHash(item.fingerprint)].filter(Boolean).join(' · ') }),
         metadata.title || metadata.author || metadata.version
           ? h('p', { className: 'c2m-meta', text: [metadata.title, metadata.author, metadata.version].filter(Boolean).join(' · ') })
           : null,
@@ -383,8 +392,9 @@
         h('div', { className: 'c2m-card-actions' },
           button('详情与档案', () => openDetail(item)),
           item.managed ? button('隔离停用', () => void createRemovePlan('quarantine', item)) : null,
-          item.managed ? button('归档移除', () => void createRemovePlan('archive', item), 'c2m-danger') : null,
+          item.managed ? moreButton : null,
         ),
+        item.managed ? morePanel : null,
       )
     }
 
@@ -431,6 +441,9 @@
             h('h3', { text: '模型目录' }),
             h('p', { className: 'c2m-meta', text: '底模目录：' + ((roots.base || []).map(item => item.label).join('、') || '未配置') }),
             h('p', { className: 'c2m-meta', text: 'LoRA 目录：' + ((roots.lora || []).map(item => item.label).join('、') || '未配置') }),
+            h('div', { className: 'c2m-card-actions' },
+              button('在设置里添加目录', () => win.B?.open?.('settings')),
+            ),
             ...issues.map(issue => h('p', { className: 'c2m-warning', text: cleanText(issue.message || issue.code, 300) })),
           ),
           h('section', { className: 'c2m-panel' },
@@ -632,7 +645,7 @@
     async function scanNow() {
       if (busy) return
       busy = true
-      showNotice(base.notice, '正在完整校验受管资源与内容指纹…')
+      showNotice(base.notice, '正在完整校验受管资源与文件校验值…')
       try {
         const result = await withBusy(scanButton, () => request('v2-admin', { action: 'scan' }))
         if (!ensureAlive()) return
@@ -766,7 +779,7 @@
           labelValue('文件/标识', item.name),
           labelValue('架构', item.family),
           labelValue('大小', item.size ? formatBytes(item.size) : '未知'),
-          labelValue('内容指纹', item.fingerprint),
+          labelValue('文件校验', item.fingerprint),
           labelValue('来源', item.source),
           labelValue('状态', item.available ? '本地可用' : '文件缺失'),
         ),
@@ -778,7 +791,7 @@
           field('标题', titleInput), field('作者', authorInput), field('版本', versionInput),
           field('公开来源', sourceInput), field('触发词（逗号分隔）', triggersInput),
         ),
-        field('说明', notesInput, '资料绑定当前内容指纹；模型内容变化后需重新核对。'),
+        field('说明', notesInput, '资料绑定当前文件校验值；文件变化后需要重新核对。'),
         suggestion,
       )
       const aiButton = button('AI 提供建议', () => void suggestMetadata())
@@ -832,7 +845,7 @@
           if (!ensureAlive()) return
           dlg.close()
           await refreshState(false)
-          showNotice(base.notice, '资料已按当前内容指纹保存。')
+          showNotice(base.notice, '资料已按当前文件校验值保存。')
         } catch (error) {
           if (!ensureAlive()) return
           showNotice(base.notice, safeError(error), 'error')
@@ -1383,7 +1396,7 @@
             skill.author ? h('span', { className: 'c2m-badge', text: '作者 ' + skill.author }) : null,
           ),
         )),
-        h('p', { className: 'c2m-meta', text: '指纹 ' + shortHash(skill.fingerprint) + ' · ' + formatTime(skill.createdAt) }),
+        h('p', { className: 'c2m-meta', text: '校验值 ' + shortHash(skill.fingerprint) + ' · ' + formatTime(skill.createdAt) }),
         Array.isArray(skill.warnings) && skill.warnings.length ? h('p', { className: 'c2m-warning', text: skill.warnings.join('；') }) : null,
       )))
       skillHost.append(h('section', { className: 'c2m-panel' },
@@ -1533,7 +1546,7 @@
               item.section ? h('span', { className: 'c2m-badge', text: item.section === 'experiment' ? '实验' : '日常' }) : null,
             ),
             h('strong', { text: cleanText(item.label || item.uid, 180) }),
-            h('p', { className: 'c2m-meta', text: formatBytes(item.bytes) + ' · ' + (item.reviewStatus ? '评价状态 ' + item.reviewStatus + ' · ' : '') + '指纹 ' + (item.shaShort || '') }),
+            h('p', { className: 'c2m-meta', text: formatBytes(item.bytes) + ' · ' + (item.reviewStatus ? '评价状态 ' + item.reviewStatus + ' · ' : '') + '校验值 ' + (item.shaShort || '') }),
           ),
           pick.wrap,
         )
@@ -1576,7 +1589,7 @@
               h('span', { className: 'c2m-badge', text: '到期 ' + formatTime(item.expiresAt) }),
             ),
             h('strong', { text: cleanText(item.label || item.uid, 180) }),
-            h('p', { className: 'c2m-meta', text: '原因：' + cleanText(item.reason || item.kind || '隔离', 160) + ' · 指纹 ' + shortHash(item.sha256) }),
+            h('p', { className: 'c2m-meta', text: '原因：' + cleanText(item.reason || item.kind || '隔离', 160) + ' · 校验值 ' + shortHash(item.sha256) }),
           ),
           item.expired ? null : button('恢复', () => void restore(item.uid), 'c2m-primary'),
         ))))
@@ -2201,7 +2214,7 @@
     const keywords = h('input', { className: 'c2m-input', type: 'text', placeholder: '关键词，用逗号分隔，最多 12 个' })
     const architecture = select([['', '全部架构']].concat(DISCOVERY_ARCHITECTURES.map(item => [item, item])), '')
     const site = h('input', { className: 'c2m-input', type: 'text', placeholder: '可选：精确小写主机名' })
-    const explicit = checkbox('本次明确允许联网检索（仅限受信授权站点）')
+    const explicit = checkbox('本次明确允许联网检索（仅限授权站点）')
     const authHost = h('div', { className: 'c2m-status-box' })
     const localHost = h('div')
     const remoteHost = h('div')
@@ -2292,7 +2305,7 @@
     }
 
     async function run(payload) {
-      showNotice(base.notice, payload.action === 'search' && payload.explicit ? '正在按明确授权检索受信站点…' : '正在读取本地候选项…')
+      showNotice(base.notice, payload.action === 'search' && payload.explicit ? '正在按明确授权检索授权站点…' : '正在读取本地候选项…')
       try {
         const reply = await request('discover', payload)
         if (state.closed) return reply
@@ -2341,7 +2354,7 @@
       const saved = win.localStorage?.getItem('studio22.upscale.mode')
       if (UPSCALE_MODES.some(([value]) => value === saved)) upscaleMode = saved
     } catch {}
-    base.page.append(pageHead('设置', 'AI 角色、服务状态与超分自动模式统一在原生 C2 中配置。'))
+    base.page.append(pageHead('设置', 'AI 角色、服务状态与超分自动模式统一在工作台设置里配置。'))
     const nav = h('section', { className: 'c2m-panel' },
       h('h3', { text: '原生功能入口' }),
       h('div', { className: 'c2m-card-actions' },
@@ -2352,6 +2365,10 @@
         button('多轮创作', () => win.B?.open?.('iterate')),
         button('研究记录', () => win.B?.open?.('research')),
         button('候选发现', () => win.B?.open?.('discovery')),
+        button('资源目录与首次自检', () => {
+          onboardPanel.scrollIntoView?.({ block: 'start' })
+          onboardPanel.focus?.()
+        }),
       ),
     )
     const upscalePanel = h('section', { className: 'c2m-panel' },
@@ -2366,7 +2383,273 @@
     }
     upscalePanel.append(field('自动触发策略', upscaleSelect))
     const rolePanel = h('section', { className: 'c2m-panel' }, h('h3', { text: 'AI 角色与服务' }), h('p', { className: 'c2m-empty', text: '正在读取 DSH 配置…' }))
-    base.page.append(nav, upscalePanel, rolePanel)
+    const dirsPanel = h('section', {
+      className: 'c2m-panel',
+      tabindex: '-1',
+      dataset: { c2mPanel: 'model-dirs' },
+    }, h('h3', { text: '资源目录' }), h('p', { className: 'c2m-empty', text: '正在读取目录配置…' }))
+    const onboardPanel = h('section', {
+      className: 'c2m-panel',
+      tabindex: '-1',
+      dataset: { c2mPanel: 'onboarding' },
+    }, h('h3', { text: '首次启动自检' }), h('p', { className: 'c2m-empty', text: '正在自检…' }))
+    base.page.append(nav, onboardPanel, dirsPanel, upscalePanel, rolePanel)
+
+    const ONBOARD_SKIP_KEY = 'artsense.onboarding.dismissed'
+    const CHECK_LABELS = { ok: '通过', warn: '待处理', error: '未通过', unknown: '待检测' }
+    const CHECK_TONES = { ok: 'is-ok', warn: 'is-warn', error: 'is-err', unknown: 'is-unknown' }
+    const SOURCE_LABELS = { studio: '工作台', comfy: 'ComfyUI', experiment: '实验', legacy: '历史' }
+    const SECTION_LABELS = { daily: '日常', experiment: '实验' }
+    let checkStatus = null
+    let checkHost = null
+    let checkSkip = null
+    let dirStatus = null
+    let modelDirsHost = null
+    let galleryDirsHost = null
+    let modelKind = null
+    let modelDirInput = null
+    let galleryDirInput = null
+    let gallerySource = null
+    let gallerySection = null
+    let scanProgress = null
+
+    function buildOnboardPanel(panel) {
+      checkStatus = h('p', { className: 'c2m-hint', text: '正在检测 ComfyUI 连接、节点、模型与目录…' })
+      checkHost = h('div', { className: 'c2m-check-grid' })
+      checkSkip = checkbox('以后不再自动弹出（仍可从设置重新打开）')
+      // 勾选/取消即刻生效：不再要求再点一次「保存跳过」。
+      checkSkip.input.addEventListener('change', () => void saveSkip())
+      panel.append(
+        h('p', { className: 'c2m-hint', text: '首次启动检查 4 项：ComfyUI 连接、节点、模型、目录。检测到问题时按卡片上的按钮处理。' }),
+        checkStatus,
+        checkHost,
+        h('div', { className: 'c2m-card-actions' }, button('重新检测', () => void runCheck(), 'c2m-primary')),
+        h('div', { className: 'c2m-card-actions' }, checkSkip.wrap, button('保存跳过', () => void saveSkip())),
+      )
+    }
+
+    function buildDirsPanel(panel) {
+      dirStatus = h('p', { className: 'c2m-hint', text: '正在读取数据目录…' })
+      modelDirsHost = h('div', { className: 'c2m-dir-list' })
+      galleryDirsHost = h('div', { className: 'c2m-dir-list' })
+      modelKind = select([['model-base', '底模目录'], ['model-lora', 'LoRA 目录']], 'model-base')
+      modelDirInput = h('input', { className: 'c2m-input', type: 'text', placeholder: '绝对路径，例如 D:\\ComfyUI\\models\\checkpoints', 'aria-label': '模型目录路径' })
+      galleryDirInput = h('input', { className: 'c2m-input', type: 'text', placeholder: '绝对路径，例如 E:\\作品库', 'aria-label': '作品目录路径' })
+      gallerySource = select([['studio', '工作台'], ['comfy', 'ComfyUI'], ['experiment', '实验'], ['legacy', '历史']], 'studio')
+      gallerySection = select([['daily', '日常'], ['experiment', '实验']], 'daily')
+      scanProgress = h('p', { className: 'c2m-hint', text: '模型扫描会先让新模型可用，再在后台计算文件校验值。' })
+      panel.append(
+        dirStatus,
+        h('h4', { className: 'c2m-subhead', text: '模型目录' }),
+        modelDirsHost,
+        h('div', { className: 'c2m-dir-form' },
+          field('类型', modelKind),
+          field('目录路径', modelDirInput),
+          button('添加模型目录', () => void changeDir({ action: 'dir-add', kind: modelKind.value, dir: modelDirInput.value }), 'c2m-primary'),
+          button('重新扫描模型', () => void rescanModels(), 'c2m-primary'),
+        ),
+        scanProgress,
+        h('h4', { className: 'c2m-subhead', text: '作品目录' }),
+        galleryDirsHost,
+        h('div', { className: 'c2m-dir-form' },
+          field('目录路径', galleryDirInput),
+          field('来源', gallerySource),
+          field('分区', gallerySection),
+          button('添加作品目录', () => void changeDir({ action: 'dir-add', kind: 'gallery', dir: galleryDirInput.value, source: gallerySource.value, section: gallerySection.value }), 'c2m-primary'),
+        ),
+        h('p', { className: 'c2m-hint', text: '目录保存后立即生效；用 ARTSENSE_DATA_DIR 环境变量可让独立版与 MCP 共用同一数据目录。' }),
+      )
+    }
+
+    function renderDirs(reply) {
+      if (!reply || !dirStatus) return
+      const dir = reply.dataDir || {}
+      dirStatus.textContent = '数据目录：' + cleanText(dir.name || 'local-data', 120)
+        + (dir.source === 'env' ? '（来自 ARTSENSE_DATA_DIR）' : '（默认位置）')
+        + (dir.ok === false ? ' · 当前不可写' : '')
+      clear(modelDirsHost)
+      const rows = [...(reply.model?.base || []), ...(reply.model?.lora || [])]
+      if (!rows.length) {
+        modelDirsHost.append(h('p', { className: 'c2m-empty', text: '还没有模型目录。添加底模与 LoRA 目录后即可扫描模型。' }))
+      } else {
+        modelDirsHost.append(...rows.map(item => h('div', { className: 'c2m-dir-row' },
+          h('span', { className: 'c2m-dir-name', text: cleanText(item.label, 160) }),
+          h('span', { className: 'c2m-badge ' + (item.ok ? 'is-ok' : 'is-warn'), text: item.ok ? '可用' : '已失效' }),
+          // 移除按目录身份（dir）执行：只传 index 会在外部改动配置后误删另一行。
+          button('移除', () => void changeDir({
+            action: 'dir-remove',
+            kind: item.kind === 'base' ? 'model-base' : 'model-lora',
+            dir: item.dir,
+            index: item.index,
+          }), 'c2m-danger'),
+        )))
+      }
+      clear(galleryDirsHost)
+      const gallery = Array.isArray(reply.gallery) ? reply.gallery : []
+      if (!gallery.length) {
+        galleryDirsHost.append(h('p', { className: 'c2m-empty', text: '还没有作品目录。添加后会收录其中的图片。' }))
+      } else {
+        galleryDirsHost.append(...gallery.map(item => h('div', { className: 'c2m-dir-row' },
+          h('span', { className: 'c2m-dir-name', text: cleanText(item.label, 140) + ' · ' + (SOURCE_LABELS[item.source] || item.source) + ' / ' + (SECTION_LABELS[item.section] || item.section) }),
+          h('span', { className: 'c2m-badge ' + (item.ok ? 'is-ok' : 'is-warn'), text: item.ok ? '可用' : '已失效' }),
+          button('移除', () => void changeDir({
+            action: 'dir-remove',
+            kind: 'gallery',
+            dir: item.dir,
+            index: item.index,
+          }), 'c2m-danger'),
+        )))
+      }
+    }
+
+    function renderCheck(reply) {
+      if (!checkHost || !checkStatus) return
+      const items = Array.isArray(reply?.items) ? reply.items : []
+      checkStatus.textContent = reply?.ok ? '4 项检查全部通过。' : '有需要处理的检查项，卡片下方给出对应入口。'
+      if (checkSkip) checkSkip.input.checked = reply?.dismissed === true
+      clear(checkHost)
+      if (!items.length) {
+        checkHost.append(h('p', { className: 'c2m-empty', text: '没有拿到自检结果，请重新检测。' }))
+        return
+      }
+      checkHost.append(...items.map(item => {
+        const tone = CHECK_TONES[item.status] || 'is-warn'
+        const card = h('article', { className: 'c2m-check-card ' + tone },
+          h('div', { className: 'c2m-check-head' },
+            h('strong', { text: cleanText(item.title || item.key || '检查项', 40) }),
+            h('span', { className: 'c2m-badge ' + tone, text: CHECK_LABELS[item.status] || '待检测' }),
+          ),
+          h('p', { className: 'c2m-meta', text: cleanText(item.summary || '', 300) }),
+        )
+        if (item.detail) card.append(h('p', { className: 'c2m-hint', text: cleanText(item.detail, 300) }))
+        if (item.fix?.label) {
+          card.append(h('div', { className: 'c2m-card-actions' }, button(cleanText(item.fix.label, 24), () => void guide(item.fix))))
+        }
+        return card
+      }))
+    }
+
+    async function runCheck() {
+      try {
+        const reply = await request('v2-settings', { action: 'onboarding' })
+        if (state.closed) return
+        renderCheck(reply)
+      } catch (error) {
+        if (state.closed) return
+        if (checkStatus) checkStatus.textContent = safeError(error)
+        showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
+    async function changeDir(payload) {
+      try {
+        const reply = await request('v2-settings', payload)
+        if (state.closed) return
+        renderDirs(reply)
+        showNotice(base.notice, payload.action === 'dir-add' ? '目录已添加并生效。' : '目录已移除。')
+        await runCheck()
+      } catch (error) {
+        if (!state.closed) showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
+    function scanProgressText(scan) {
+      if (!scan) return '模型扫描会先让新模型可用，再在后台计算文件校验值。'
+      if (scan.error) return '扫描未完成：' + cleanText(scan.error, 200)
+      const warnings = Array.isArray(scan.warningCodes) ? scan.warningCodes.length : 0
+      if (scan.scanning) {
+        const pendingCount = Math.max(0, (Number(scan.total) || 0) - (Number(scan.done) || 0))
+        return '扫描中（' + cleanText(scan.phase || 'hashing', 20) + '）：已入库 '
+          + (Number(scan.models) || 0) + ' 个 · 待算校验值 ' + pendingCount
+          + ' · 已完成 ' + (Number(scan.percent) || 0) + '%'
+          + (warnings ? ' · ' + warnings + ' 项告警' : '')
+      }
+      const total = Number(scan.total) || 0
+      const done = Number(scan.done) || 0
+      // 读取失败的文件不会被标成"缺失"（保留原有档案），所以这里也不能宣称全部入库。
+      if (warnings > 0 || (total > 0 && done < total)) {
+        const failed = Math.max(0, total - done)
+        return '扫描完成：共 ' + (Number(scan.models) || 0) + ' 个模型；'
+          + (failed > 0 ? failed + ' 个文件的校验值未能读取' : '部分文件校验时出现告警')
+          + '（' + (warnings || 1) + ' 项告警），已保留原有档案，可稍后重试。'
+      }
+      return '扫描完成：共 ' + (Number(scan.models) || 0) + ' 个模型，校验值已全部入库。'
+    }
+
+    async function pollModelScan() {
+      for (let attempt = 0; attempt < 600; attempt += 1) {
+        const reply = await request('v2-settings', { action: 'model-scan-state' })
+        if (state.closed) return
+        const scan = reply?.scan || null
+        if (scanProgress) scanProgress.textContent = scanProgressText(scan)
+        if (!scan || scan.scanning !== true) return
+        await new Promise(resolve => setTimeout(resolve, 900))
+      }
+    }
+
+    async function rescanModels() {
+      try {
+        if (scanProgress) scanProgress.textContent = '正在扫描模型目录（先入库）…'
+        const reply = await request('v2-settings', { action: 'model-scan' })
+        if (state.closed) return
+        if (scanProgress) scanProgress.textContent = scanProgressText(reply?.scan)
+        showNotice(base.notice, '模型已可用，后台继续计算文件校验值。')
+        await pollModelScan()
+        await runCheck()
+      } catch (error) {
+        if (state.closed) return
+        if (scanProgress) scanProgress.textContent = '扫描失败：' + safeError(error)
+        showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
+    async function saveSkip() {
+      try {
+        const dismissed = checkSkip?.input?.checked === true
+        await request('v2-settings', { action: 'onboarding-dismiss', dismissed })
+        if (state.closed) return
+        try {
+          if (dismissed) win.localStorage?.setItem(ONBOARD_SKIP_KEY, '1')
+          else win.localStorage?.removeItem(ONBOARD_SKIP_KEY)
+        } catch {}
+        showNotice(base.notice, dismissed ? '以后不再自动弹出首次自检。' : '已恢复首次自检提示。')
+      } catch (error) {
+        if (!state.closed) showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
+    async function guide(fix) {
+      const action = String(fix?.action || '')
+      const hint = cleanText(fix?.hint || '', 300)
+      try {
+        if (action === 'start-service') {
+          showNotice(base.notice, '正在请求启动 ComfyUI…')
+          await request('service', { action: 'start' })
+        } else if (action === 'scan-models') {
+          await rescanModels()
+          return
+        } else if (action === 'recheck') {
+          await runCheck()
+          return
+        } else if (action === 'open-admin') {
+          win.B?.open?.('admin')
+          return
+        } else if (action === 'add-model-dir') {
+          modelDirInput?.focus?.()
+          dirsPanel.scrollIntoView?.({ block: 'start' })
+        } else if (action === 'open-dirs') {
+          dirsPanel.scrollIntoView?.({ block: 'start' })
+          modelDirInput?.focus?.()
+        }
+        showNotice(base.notice, hint || ('已执行：' + (fix?.label || action)), action === 'comfy-help' ? 'warning' : 'info')
+        await runCheck()
+      } catch (error) {
+        if (!state.closed) showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
+    buildOnboardPanel(onboardPanel)
+    buildDirsPanel(dirsPanel)
 
     async function load() {
       try {
@@ -2484,6 +2767,12 @@
           } finally { save.disabled = false }
         }
         rolePanel.append(form)
+        try {
+          renderDirs(await request('v2-settings', { action: 'onboarding-dirs' }))
+          if (!state.closed) await runCheck()
+        } catch (error) {
+          if (!state.closed) showNotice(base.notice, safeError(error), 'error')
+        }
         showNotice(base.notice, '设置已读取。')
       } catch (error) {
         if (state.closed) return
@@ -2533,6 +2822,17 @@
     } catch (error) {
       state.closed = true
       throw error
+    }
+    // 首次自检未通过或从空状态点击「去资源库扫描」时，设置页直接落到对应面板。
+    const focusPanel = options && (options.focus === 'onboarding' || options.focus === 'model-dirs')
+      ? options.focus
+      : ''
+    if (!state.closed && focusPanel) {
+      try {
+        const panel = host.querySelector?.(`[data-c2m-panel="${focusPanel}"]`)
+        panel?.scrollIntoView?.({ block: 'start' })
+        panel?.focus?.({ preventScroll: true })
+      } catch {}
     }
     return () => {
       if (state.closed) return

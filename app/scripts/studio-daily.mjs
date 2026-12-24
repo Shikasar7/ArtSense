@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createStudioDaily } from '../lib/studio-daily.mjs'
+import { ensureDataDir } from '../service.js'
 
 const ACTIONS = new Set(['start', 'state', 'image', 'stop', 'resume'])
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -139,11 +140,11 @@ async function loadDefaultReviewer(root, config) {
 
 export async function loadStudioDaily({ root, depsPath, config: extraConfig } = {}) {
   const injected = await importDependencies(depsPath)
-  const dataRoot = path.resolve(
+ const dataRoot = path.resolve(
     root
     ?? injected?.root
-    ?? process.env.STUDIO_DATA
-    ?? path.join(STUDIO_ROOT, 'local-data'),
+    // 与其他入口统一：优先 ARTSENSE_DATA_DIR，未配置时才是 app/local-data。
+    ?? ensureDataDir(),
   )
   const config = { ...(injected?.config ?? {}), ...(extraConfig ?? {}) }
   let studioApi = injected?.studioApi

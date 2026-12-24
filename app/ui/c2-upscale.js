@@ -55,7 +55,7 @@
     + '<aside class="c2u-side">'
     + '<section class="c2u-card">'
     + '<h3>生成新版本</h3>'
-    + '<div class="c2u-engine" data-c2u-engine><span>放大引擎</span><strong>SeedVR2 7B</strong></div>'
+    + '<div class="c2u-engine" data-c2u-engine><span>放大引擎</span><strong data-c2u-engine-name>自动选择</strong></div>'
     + '<fieldset class="c2u-field"><legend>倍率</legend><div class="c2u-scale-group" data-c2u-scales></div></fieldset>'
     + '<p class="c2u-hint c2u-engine-hint" data-c2u-engine-hint></p>'
     + '<div class="c2u-submit-row">'
@@ -68,7 +68,7 @@
     + '<section class="c2u-card">'
     + '<h3>自动超分</h3>'
     + '<label class="c2u-field"><span>触发时机</span><select data-c2u-auto data-c2u-focus="auto"></select></label>'
-    + '<p class="c2u-hint" data-c2u-info-hint>手动模式不会自动触发。触发前会确认 SeedVR2 7B 可用，自动结果只使用已有评价。</p>'
+    + '<p class="c2u-hint" data-c2u-info-hint>手动模式不会自动触发。触发前会确认可用超分引擎，自动结果只使用已有评价。</p>'
     + '</section>'
     + '</aside>'
     + '</div>'
@@ -204,8 +204,8 @@
   }
 
   function versionLabel(entry) {
-    if (entry && entry.engine === SEEDVR2_ENGINE) {
-      return SEEDVR2_LABEL + " · " + formatScale(entry.scale);
+    if (entry && (entry.engine === SEEDVR2_ENGINE || entry.engine === "upscale-model")) {
+      return (entry.engine === SEEDVR2_ENGINE ? SEEDVR2_LABEL : cleanNotice(entry.model) || "通用放大模型") + " · " + formatScale(entry.scale);
     }
     var parts = [LEGACY_LABEL];
     var mode = legacyModeLabel(entry && entry.mode);
@@ -265,17 +265,47 @@
     var source = isRecord(raw) ? raw : {};
     var available = source.available === true;
     var reason = cleanNotice(source.reason).slice(0, 360);
-    if (!available && !reason) reason = "当前未检测到可用的 SeedVR2 7B 运行环境。";
+    if (!available && !reason) reason = "当前未检测到可用的超分引擎（SeedVR2 7B 或通用放大模型）。";
     var scales = [];
     (Array.isArray(source.scales) ? source.scales : []).forEach(function (entry) {
       var value = Number(entry);
       if (SCALES.indexOf(value) >= 0 && scales.indexOf(value) < 0) scales.push(value);
     });
     if (!scales.length) scales = SCALES.slice();
+    var engines = [];
+    (Array.isArray(source.engines) ? source.engines : []).forEach(function (entry) {
+      if (!isRecord(entry)) return;
+      var id = entry.id === SEEDVR2_ENGINE ? SEEDVR2_ENGINE : (entry.id === "upscale-model" ? "upscale-model" : "");
+      if (!id) return;
+      var fallback = id === SEEDVR2_ENGINE ? "SeedVR2 7B" : "通用放大模型";
+      var models = [];
+      (Array.isArray(entry.models) ? entry.models : []).forEach(function (item) {
+        var name = isRecord(item) ? cleanNotice(item.name) : cleanNotice(item);
+        if (name && models.indexOf(name) < 0) models.push(name.slice(0, 512));
+      });
+      engines.push({
+        id: id,
+        label: cleanNotice(entry.label).slice(0, 60) || fallback,
+        available: entry.available === true,
+        models: models,
+        reason: cleanNotice(entry.reason).slice(0, 360)
+      });
+    });
+    var upscaleModels = [];
+    (Array.isArray(source.upscaleModels) ? source.upscaleModels : []).forEach(function (entry) {
+      if (!isRecord(entry)) return;
+      var name = cleanNotice(entry.name);
+      if (!name) return;
+      // 0 = 文件名没标倍率（未知），如实保留，不要伪装成 4x。
+      upscaleModels.push({ name: name.slice(0, 512), scale: Number(entry.scale) || 0 });
+    });
+    var active = engines.filter(function (entry) { return entry.available; });
     return {
       available: available,
-      engine: SEEDVR2_ENGINE,
-      upscaler: SEEDVR2_LABEL,
+      engine: active.length && active[0].id === SEEDVR2_ENGINE ? SEEDVR2_ENGINE : (active.length ? "upscale-model" : SEEDVR2_ENGINE),
+      upscaler: active.length ? active[0].label : SEEDVR2_LABEL,
+      engines: engines,
+      upscaleModels: upscaleModels,
       scales: scales,
       reason: available ? "" : reason
     };
@@ -309,7 +339,7 @@
         scale: Number.isFinite(scale) ? scale : 0,
         mode: cleanNotice(entry.mode).slice(0, 40),
         model: cleanNotice(entry.model).slice(0, 120),
-        engine: entry.engine === SEEDVR2_ENGINE ? SEEDVR2_ENGINE : "legacy",
+        engine: entry.engine === SEEDVR2_ENGINE ? SEEDVR2_ENGINE : (entry.engine === "upscale-model" ? "upscale-model" : "legacy"),
         trashed: Boolean(entry.trashed)
       });
     });
@@ -524,11 +554,11 @@
     return loadInfo().then(function (info) {
       if (!info || !info.available) {
         var unavailableReason = info && info.reason ? info.reason : "无法读取本机超分能力";
-        toast("SeedVR2 7B 当前不可用：" + unavailableReason);
+        toast("超分引擎当前不可用：" + unavailableReason);
         return { ok: false, skipped: true, reason: "unavailable", error: unavailableReason };
       }
       return list(target).then(function (data) {
-        var existing = completedVersion(data, 2, true);
+        var existing = completedVersion(data, 2, false);
         if (existing) {
           delete autoSeen[seenKey];
           toast("该作品已有 2× 超分结果，已跳过自动提交");
@@ -552,7 +582,7 @@
     }, function (error) {
       delete autoSeen[seenKey];
       var message = errorMessage(error);
-      toast("SeedVR2 7B 当前不可用：" + message);
+      toast("超分引擎当前不可用：" + message);
       return { ok: false, skipped: true, reason: "unavailable", error: message };
     });
   }
@@ -590,7 +620,7 @@
     var versions = Array.isArray(source.versions) ? source.versions : [];
     var matches = versions.filter(function (entry) {
       if (!isRecord(entry) || entry.trashed) return false;
-      if (seedvr2Only && entry.engine !== SEEDVR2_ENGINE) return false;
+      if (seedvr2Only && entry.engine !== SEEDVR2_ENGINE && entry.engine !== "upscale-model") return false;
       var actual = Number(entry.scale);
       return Number.isFinite(actual) && Math.abs(actual - wanted) < 0.001;
     });
@@ -684,6 +714,7 @@
       trash: dialog.querySelector('[data-c2u-action="trash"]'),
       scales: dialog.querySelector("[data-c2u-scales]"),
       engineHint: dialog.querySelector("[data-c2u-engine-hint]"),
+      engineName: dialog.querySelector("[data-c2u-engine-name]"),
       start: dialog.querySelector('[data-c2u-action="start"]'),
       cancel: dialog.querySelector('[data-c2u-action="cancel"]'),
       progress: dialog.querySelector("[data-c2u-progress]"),
@@ -940,15 +971,33 @@
       }
       if (state.infoError) {
         refs.engineHint.textContent = "无法确认本机超分能力：" + state.infoError;
-        refs.infoHint.textContent = "SeedVR2 7B 能力暂不可用，自动超分不会触发。";
+        refs.infoHint.textContent = "超分引擎能力暂不可用，自动超分不会触发。";
       } else if (state.info && !state.info.available) {
-        refs.engineHint.textContent = "SeedVR2 7B 当前不可用：" + (state.info.reason || "请检查本机节点与模型。");
-        refs.infoHint.textContent = "SeedVR2 7B 当前不可用，自动超分不会触发。";
+        refs.engineHint.textContent = "超分引擎当前不可用：" + (state.info.reason || "请检查本机节点与模型。");
+        refs.infoHint.textContent = "当前没有可用超分引擎，自动超分不会触发。";
       } else if (state.info) {
-        refs.engineHint.textContent = "仅使用 " + SEEDVR2_LABEL + "，选择倍率即可；原图不会被修改。";
-        refs.infoHint.textContent = "自动结果只使用已有评价，不会伪造 AI 选择。触发前会确认 SeedVR2 7B 可用。";
+        var engineNames = (state.info.engines || []).filter(function (entry) { return entry.available; })
+          .map(function (entry) { return entry.label; });
+        var modelNames = (state.info.upscaleModels || []).slice(0, 3).map(function (entry) { return entry.name; });
+        var modelScales = [];
+        (state.info.upscaleModels || []).forEach(function (entry) {
+          var value = Number(entry.scale);
+          if (Number.isFinite(value) && value > 0 && modelScales.indexOf(value) < 0) modelScales.push(value);
+        });
+        modelScales.sort(function (left, right) { return left - right; });
+        // 示例文案按实际检测到的倍率生成，不能写死「4x 优先」（模型列表里可能只有 2x）。
+        var modelHint = modelNames.length
+          ? (modelScales.length
+            ? "；按倍率优先选用通用放大模型（已检测 " + modelScales.map(formatScale).join("、") + "）：" + modelNames.join("、")
+            : "；已检测到通用放大模型（文件名未标注倍率，按目标尺寸精确缩放）：" + modelNames.join("、"))
+          : "";
+        refs.engineHint.textContent = "可用引擎：" + (engineNames.join(" / ") || state.info.upscaler || SEEDVR2_LABEL)
+          + modelHint
+          + "。选择倍率即可，原图不会被修改。";
+        if (refs.engineName) refs.engineName.textContent = engineNames.join(" / ") || state.info.upscaler || "自动选择";
+        refs.infoHint.textContent = "自动结果只使用已有评价，不会伪造 AI 选择。触发前会确认可用超分引擎。";
       } else {
-        refs.engineHint.textContent = "正在确认 SeedVR2 7B 能力…";
+        refs.engineHint.textContent = "正在确认超分引擎能力…";
         refs.infoHint.textContent = "自动结果只使用已有评价，不会伪造 AI 选择。";
       }
     }
@@ -1106,8 +1155,8 @@
       if (!state.info || !state.info.available) {
         var reason = state.infoError
           || (state.info && state.info.reason)
-          || "无法确认本机 SeedVR2 7B 能力";
-        toast("SeedVR2 7B 当前不可用：" + reason);
+          || "无法确认本机超分能力";
+        toast("超分引擎当前不可用：" + reason);
         return;
       }
       state.starting = true;

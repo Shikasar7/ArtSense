@@ -1,6 +1,8 @@
 // Shared family planning helpers. This module is pure: it never uploads, loads
 // models or exposes model file names. Templates and model profiles are data.
 
+import { modelRoleOfName } from './b2-lora-adapt.mjs'
+
 export const FAMILY_NAMES = Object.freeze(['krea2', 'moss', 'qwen', 'fibo2'])
 export const FAMILY_INPUT_PLACEHOLDER = 'studio23-input.png'
 export const DEFAULT_WORKFLOW_IDS = Object.freeze({
@@ -173,6 +175,9 @@ export function validateFamilySelection(selection, family, models = []) {
     .filter(model => isRecord(model) && typeof model.id === 'string')
     .map(model => [model.id, model]))
   const base = byId.get(selection.baseId)
+  if (base && modelRoleOfName(base.name) !== 'base') {
+    throw Error(`所选模型「${base.name}」不是底模（属于文本编码器或 VAE），不能作为底模使用`)
+  }
   if (base && base.family !== family) {
     throw Error(`所选底模不属于 ${family} 系列，请检查系列与手动模型选择`)
   }

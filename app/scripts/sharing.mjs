@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
+import {resolveDataDir} from '../service.js'
 
 // Local operator control only. Never exposed as a chat action.
 export function sharing(root,action='status'){
@@ -22,6 +23,6 @@ export function sharing(root,action='status'){
  return config.shareTechnical===undefined||config.shareTechnical===true
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- const root=fileURLToPath(new URL('../local-data/',import.meta.url))
+ const root=resolveDataDir()
  console.log('跨项目技术参数参考'+(sharing(root,process.argv[2])?'已开启':'已关闭')+'。新计划生效。')
 }

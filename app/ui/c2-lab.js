@@ -748,7 +748,7 @@
       return { ok: false, error: '所选底模模型档案不可用' };
     }
     var policy = getPolicy();
-    if (!policy) return { ok: false, error: '共用参数策略尚未加载，无法计算真实参数' };
+    if (!policy) return { ok: false, error: '参数建议器尚未就绪，无法计算真实参数' };
     var request = buildPolicyRequest();
     var resolved;
     try {
@@ -1076,6 +1076,73 @@
     return '原生（无安全加速或未启用）';
   }
 
+  // 本机 c2-policy 算出来的步数/加速在提交前只是预估，必须明确标注（B-10）。
+  var LOCAL_PLAN_LABEL = '参考（本机预估，提交以服务端为准）';
+  var BACKEND_PLAN_LABEL = '服务端方案';
+
+  /**
+   * 归一化「要显示的方案数值」：只有拿到**同一模板、同一底模**的后端 /plan 时
+   * 才逐字采用后端字段；否则一切都按「参考（本机预估）」呈现，绝不把本机数字
+   * 当成提交方案。
+   */
+  function planFieldValues(source) {
+    var input = source && typeof source === 'object' ? source : {};
+    var local = input.local && typeof input.local === 'object' ? input.local : input;
+    var backend = input.backendPlan && typeof input.backendPlan === 'object' ? input.backendPlan : null;
+    var useBackend = Boolean(backend) && input.planSource === 'backend';
+    var localSteps = Number(local.steps);
+    var backendSteps = useBackend ? Number(backend.steps) : NaN;
+    var steps = Number.isFinite(backendSteps) && backendSteps > 0
+      ? Math.round(backendSteps)
+      : (Number.isFinite(localSteps) && localSteps > 0 ? Math.round(localSteps) : null);
+    var accelerated = useBackend && backend.accelerated !== undefined
+      ? backend.accelerated === true
+      : local.accelerated === true;
+    var acceleration = useBackend && backend.acceleration !== undefined
+      ? cleanText(backend.acceleration, 120)
+      : cleanText(local.acceleration || '', 120);
+    return {
+      source: useBackend ? 'backend' : 'local',
+      label: useBackend ? BACKEND_PLAN_LABEL : LOCAL_PLAN_LABEL,
+      steps: steps,
+      accelerated: accelerated,
+      acceleration: acceleration,
+      family: useBackend && backend.family ? cleanText(backend.family, 80) : cleanText(local.family || '', 80),
+      workflow: useBackend && backend.workflow ? cleanText(backend.workflow, 160) : cleanText(local.workflow || '', 160),
+      marked: !useBackend
+    };
+  }
+
+  /** 方案来源标记：本机预估一律带「参考」，后端方案才写「服务端方案」。 */
+  function planSourceHtml(values) {
+    var source = values && values.source === 'backend' ? 'backend' : 'local';
+    var label = values && values.label ? values.label : LOCAL_PLAN_LABEL;
+    return '<span class="c2l-chip ' + (source === 'backend' ? 'c2l-chip-ok' : 'c2l-chip-warn')
+      + '" data-c2l-plan-source="' + source + '">' + escapeHtml(label) + '</span>';
+  }
+
+  /**
+   * 后端 /plan 是否适用于当前实验设置：模板与底模必须一致，否则宁可不显示，
+   * 也不能拿另一次提交的方案冒充本次实验。
+   */
+  function backendPlanFor(policy) {
+    if (!policy || typeof policy !== 'object') return null;
+    var u = getU();
+    if (!u || typeof u.backendPlan !== 'function') return null;
+    var plan = null;
+    try {
+      plan = u.backendPlan();
+    } catch (error) {
+      return null;
+    }
+    if (!plan || typeof plan !== 'object') return null;
+    var workflow = cleanName(plan.workflow, 160);
+    if (workflow && workflow !== cleanName(policy.workflow, 160)) return null;
+    var base = cleanName(plan.base, 240);
+    if (base && policy.baseName && base !== cleanName(policy.baseName, 240)) return null;
+    return plan;
+  }
+
   function mpText(width, height) {
     if (!width || !height) return '—';
     return ((Number(width) * Number(height)) / 1000000).toFixed(2) + ' MP';
@@ -1129,16 +1196,19 @@
       ].join('');
     }
     var policy = shared.policy;
+    var backend = backendPlanFor(policy);
+    var planValues = planFieldValues({ local: policy, backendPlan: backend, planSource: backend ? 'backend' : 'local' });
     var fallback = draft && draft.accel === '加速' && !policy.accelerated;
+    var stepText = (planValues.steps !== null ? planValues.steps + ' 步' : '—') + (planValues.marked ? '（参考）' : '');
     return [
       '<div class="c2l-aside-card c2l-aside-plan">',
-      '<div class="c2l-aside-head"><span class="c2l-aside-label">实际参数</span><span class="c2l-chip ' + (policy.accelerated ? 'c2l-chip-ok' : 'c2l-chip-neutral') + '">' + escapeHtml(policy.accelerated ? '安全加速' : '原生') + '</span></div>',
+      '<div class="c2l-aside-head"><span class="c2l-aside-label">实际参数</span>' + planSourceHtml(planValues) + '<span class="c2l-chip ' + (policy.accelerated ? 'c2l-chip-ok' : 'c2l-chip-neutral') + '">' + escapeHtml(policy.accelerated ? '安全加速' : '原生') + '</span></div>',
       '<dl class="c2l-facts">',
       '<div><dt>底模</dt><dd>' + escapeHtml(policy.baseName) + '</dd></div>',
       '<div><dt>架构</dt><dd>' + escapeHtml(policy.family || '未知') + '</dd></div>',
       '<div><dt>模板</dt><dd>' + escapeHtml(policy.workflow) + '</dd></div>',
       '<div><dt>尺寸</dt><dd>' + escapeHtml(policy.width + ' × ' + policy.height) + ' <small>' + escapeHtml(mpText(policy.width, policy.height)) + '</small></dd></div>',
-      '<div><dt>采样</dt><dd>' + escapeHtml(policy.steps + ' 步') + '</dd></div>',
+      '<div><dt>采样</dt><dd>' + escapeHtml(stepText) + '</dd></div>',
       '<div><dt>加速</dt><dd>' + escapeHtml(effectiveAccelerationText(policy)) + '</dd></div>',
       '</dl>',
       fallback ? '<p class="c2l-fallback-note">' + icon('alert', 14) + '当前底模没有已验证的安全加速模板，已明确回退原生。</p>' : '',
@@ -1200,7 +1270,7 @@
       '<label class="c2l-field"><span>加速策略</span><select data-c2l-field="accel" aria-label="加速策略">' + genericOptionsHtml(ACCELS, draft.accel) + '</select></label>',
       '<label class="c2l-field"><span>共享种子</span><input type="text" inputmode="numeric" maxlength="10" value="' + escapeHtml(draft.seed) + '" placeholder="留空则本次自动生成" data-c2l-field="seed" aria-label="共享种子"></label>',
       '</div>',
-      '<p class="c2l-hint">' + icon('lock', 14) + '采样步数随底模、加速策略与真实工作流同步，由共用参数策略给出，不在此处凭空填写。</p>',
+      '<p class="c2l-hint">' + icon('lock', 14) + '采样步数随底模、加速策略与真实工作流同步，由参数建议统一给出，不在此处手填。</p>',
       '</section>',
       '<section class="c2l-card">',
       '<div class="c2l-card-head"><div><span class="c2l-eyebrow">对照变量</span><h2>方案 A / B</h2></div><div class="c2l-presets" role="group" aria-label="对照预设">' + PRESETS.map(function (preset) {
@@ -1222,17 +1292,20 @@
 
   function renderConfirm(plan) {
     var selectedWorkflow = plan.workflowName && plan.workflowName !== plan.workflow ? plan.workflowName + ' (' + plan.workflow + ')' : plan.workflow;
+    var backend = backendPlanFor(plan);
+    var planValues = planFieldValues({ local: plan, backendPlan: backend, planSource: backend ? 'backend' : 'local' });
+    var stepText = (planValues.steps !== null ? planValues.steps + ' 步' : '—') + (planValues.marked ? '（参考）' : '');
     return [
       '<div class="c2l-page" data-c2l-view="confirm">',
       '<div class="c2l-confirm-layout">',
       '<section class="c2l-card c2l-confirm-card">',
-      '<div class="c2l-card-head"><div><span class="c2l-eyebrow">最终确认</span><h2>确认真实生成 2 张对照图</h2></div><span class="c2l-chip c2l-chip-warn">2 次调用</span></div>',
+      '<div class="c2l-card-head"><div><span class="c2l-eyebrow">最终确认</span><h2>确认真实生成 2 张对照图</h2></div>' + planSourceHtml(planValues) + '<span class="c2l-chip c2l-chip-warn">2 次调用</span></div>',
       '<div class="c2l-alert c2l-alert-warn" role="note">' + icon('alert', 16) + '<span>确认后将依次调用真实生成接口。当前已提交的图片无法保证立即中止，但取消会阻止尚未开始的下一张。</span></div>',
       '<dl class="c2l-confirm-facts">',
       '<div><dt>一句话需求</dt><dd>' + escapeHtml(plan.prompt) + '</dd></div>',
       '<div><dt>共享底模</dt><dd>' + escapeHtml(plan.baseName) + ' <small>' + escapeHtml(plan.family) + '</small></dd></div>',
       '<div><dt>实际工作流</dt><dd>' + escapeHtml(selectedWorkflow) + '</dd></div>',
-      '<div><dt>实际尺寸 / 步数</dt><dd>' + escapeHtml(plan.width + ' × ' + plan.height + ' · ' + plan.steps + ' 步 · ' + mpText(plan.width, plan.height)) + '</dd></div>',
+      '<div><dt>实际尺寸 / 步数</dt><dd>' + escapeHtml(plan.width + ' × ' + plan.height + ' · ' + stepText + ' · ' + mpText(plan.width, plan.height)) + '</dd></div>',
       '<div><dt>加速结果</dt><dd>' + escapeHtml(plan.accelerated ? plan.acceleration : '原生回退') + '</dd></div>',
       '<div><dt>匹配理由</dt><dd>' + escapeHtml(plan.reason) + '</dd></div>',
       '<div><dt>共享种子</dt><dd>' + escapeHtml(plan.seed) + '</dd></div>',
@@ -1399,7 +1472,7 @@
       : '<span class="c2l-history-clear-copy">独立存储键：' + escapeHtml(STORAGE_KEY) + '</span>';
     return [
       '<section class="c2l-history-panel" aria-label="实验历史">',
-      '<div class="c2l-history-head"><div><span class="c2l-eyebrow">隔离历史</span><h2>实验记录</h2><p>最近 ' + state.history.length + ' 次同种子对照，仅保留参数与受信图片引用。</p></div><button type="button" class="c2l-btn c2l-btn-quiet" data-c2l-action="toggle-history">' + icon('x', 15) + '<span>收起</span></button></div>',
+      '<div class="c2l-history-head"><div><span class="c2l-eyebrow">隔离历史</span><h2>实验记录</h2><p>最近 ' + state.history.length + ' 次同种子对照，仅保留参数与真实图片引用。</p></div><button type="button" class="c2l-btn c2l-btn-quiet" data-c2l-action="toggle-history">' + icon('x', 15) + '<span>收起</span></button></div>',
       rows,
       '<div class="c2l-history-foot">' + clearButtons + '</div>',
       '</section>'

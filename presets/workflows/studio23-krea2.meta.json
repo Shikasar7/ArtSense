@@ -1,8 +1,8 @@
 {
   "enabled": true,
   "family": "krea2",
-  "version": 1,
+  "version": 2,
   "title": "Krea2 文生图骨干",
-  "description": "固定已验证 4 步加速槽位，其余 JosiaLoraStack 槽位供普通 LoRA 绑定。",
+  "description": "浏览器原生 LoraLoader 链承载已验证加速件；无加速件时自动回退常规步数，按本机模型档案绑定文件。",
   "accelerated": true
 }

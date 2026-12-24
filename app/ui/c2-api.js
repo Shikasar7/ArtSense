@@ -12,8 +12,14 @@
   var ACCELERATIONS = ["自动", "原生", "加速"];
   var FAMILIES = ["自动", "krea2", "moss", "qwen", "fibo2"];
   var FAMILY_LABELS = { krea2: "Krea2", moss: "MOSS", qwen: "Qwen Image", fibo2: "FIBO2" };
-  var EDIT_FAMILIES = ["qwen", "fibo2"];
+  // 网页局部编辑对外暴露四个系列（默认「自动」= 不传 family，交给后端按
+  // qwen → fibo2 → krea2 → moss 的优先级选择）。
   var LOCAL_EDIT_FAMILIES = ["qwen", "fibo2", "moss", "krea2"];
+  var EDIT_FAMILIES = LOCAL_EDIT_FAMILIES.slice();
+  // 参考图可直接当编辑原图送的系列（后端 editSource 链路目前只认这两个）；
+  // MOSS/Krea2 走局部重绘（遮罩）而不是参考图直送。
+  var REFERENCE_EDIT_FAMILIES = ["qwen", "fibo2"];
+  var EDIT_FAMILY_AUTO = "";
   var BASE_MODES = ["自动", "手动"];
   var QUALITIES = ["快速出图", "智能创作", "深度优化"];
   var ENHANCES = ["关闭", "忠于原意", "智能补全", "创意发挥"];
@@ -476,7 +482,7 @@
     error.blockers = [{
       code: cleanLine(code, 120) || "local_edit_blocked",
       field: cleanLine(field, 120) || "localEdit",
-      message: cleanLine(message, 600) || "局部编辑未通过预检"
+      message: cleanLine(message, 600) || "局部编辑未通过检查"
     }];
     return error;
   }
@@ -489,7 +495,7 @@
     var id = cleanLine(value.id, 256);
     var candidate = editSourceCandidate(source, id);
     if (!candidate) {
-      throw blockerError("遮罩来源未登记或编号无效，请重新选择本机 PNG 或受信参考素材。", "mask_untrusted", "mask");
+      throw blockerError("遮罩来源未登记或编号无效，请重新选择本机 PNG 或本机参考素材。", "mask_untrusted", "mask");
     }
     var polarity = cleanLine(value.polarity, 40);
     if (!["white_edit", "black_edit"].includes(polarity)) {
@@ -711,12 +717,12 @@
     var steps = Number.isInteger(Number(profile.steps)) && Number(profile.steps) > 0 ? Number(profile.steps) : null;
     if (fixedAccelerator) {
       return steps === null
-        ? "原生 Turbo 加速（固定加速件已关闭，骨干步数未记录，不按名称推定）"
-        : "原生 Turbo 加速（固定加速件已关闭，沿用骨干 " + steps + " 步）";
+        ? "原生 Turbo 加速（加速件未启用，步数按模板默认）"
+        : "原生 Turbo 加速（加速件未启用，沿用默认 " + steps + " 步）";
     }
     return steps === null
-      ? "原生 Turbo 加速（骨干步数未记录，不按名称推定）"
-      : "原生 Turbo 加速（沿用骨干 " + steps + " 步）";
+      ? "原生 Turbo 加速（步数按模板默认）"
+      : "原生 Turbo 加速（沿用默认 " + steps + " 步）";
   }
 
   function baseAccelerationLabel(model) {
@@ -818,7 +824,9 @@
     checkSequence: 0,
     checkDialog: null,
     lastPolicy: null,
-    lastLocalEditBlockers: []
+    lastLocalEditBlockers: [],
+    // 后端 /plan（prepare）真实返回的执行方案；只用于原样展示最近一次提交方案。
+    backendPlan: null
   };
   var initPromise = null;
   var stateSequence = 0;
@@ -1057,6 +1065,18 @@
     var roundLog = Array.isArray(item.roundLog)
       ? item.roundLog.map(function (entry) { return cleanLine(entry, 400); }).filter(Boolean).slice(0, 40)
       : [];
+    // 失败 / 待核对状态必须整体透传：任何一次 sync()/normalizeState()（包括
+    // retryFailed 的第一步 sync）都不能把失败态洗掉，否则失败卡会变成一条
+    // 没有图片的正常记录并占用版本号。
+    var failure = normalizeFailure(item.failure);
+    var failed = item.failed === true || (failure !== null && failure.uncertain !== true);
+    var uncertain = item.uncertain === true || (failure !== null && failure.uncertain === true);
+    if (failed && failure === null) {
+      failure = failedJobFailure(cleanLine(item.error, 300) || "本次任务没有完成，具体原因未记录。");
+      if (failure === null) failed = false;
+    }
+    if (uncertain && failure === null) failure = uncertainFailure({ error: "" });
+    if (failed) uncertain = false;
     return {
       id: id,
       src: safeImage(item.src),
@@ -1074,9 +1094,31 @@
       fav: Boolean(item.fav),
       trash: Boolean(item.trash),
       pending: Boolean(item.pending),
+      failed: failed,
+      uncertain: uncertain,
+      failure: failure,
       review: cleanLine(item.review, 40),
       round: finiteInteger(item.round, 0, 10000) ? Number(item.round) : null,
       lab: item.lab === true
+    };
+  }
+
+  /** 规范化失败/待核对说明，顺带做与其他用户可见文案一致的清洗。 */
+  function normalizeFailure(value) {
+    if (!isRecord(value)) return null;
+    var title = cleanLine(value.title, 40);
+    var reason = cleanLine(value.reason, 300);
+    var advice = cleanLine(value.advice, 300);
+    var uncertain = value.uncertain === true || title === "待核对";
+    if (!title && !reason && !advice) return null;
+    if (!title) title = uncertain ? "待核对" : "生成失败";
+    return {
+      title: title,
+      reason: reason || "本次任务没有完成，具体原因未记录。",
+      advice: advice || (uncertain
+        ? "请先点「核对任务」让服务端确认队列结果；确认前不要重复提交，以免出现重复作品。"
+        : "请检查服务状态与提示词后重试。"),
+      uncertain: uncertain
     };
   }
 
@@ -1495,7 +1537,7 @@
         sourceBaseName: profileBaseName(profile),
         status: status,
         selectable: false,
-        reason: reason || "需通过真实换底模预检后启用",
+        reason: reason || "需换底模试算通过后启用",
         ownProfile: false
       });
     });
@@ -1712,9 +1754,9 @@
   }
 
   function applyPolicyResult(result) {
-    if (!isRecord(result)) throw Error("共用参数策略未返回有效结果");
+    if (!isRecord(result)) throw Error("参数建议没有返回结果");
     var policy = window.Policy;
-    if (!policy || typeof policy.resolve !== "function") throw Error("共用参数策略尚未加载");
+    if (!policy || typeof policy.resolve !== "function") throw Error("参数建议器尚未就绪");
     var requestedWorkflow = cleanLine(result.workflow, 160);
     if (!requestedWorkflow) {
       var unavailable = cleanLine(result.reason, 500) || "没有可用且已验证的安全工作流";
@@ -1756,7 +1798,7 @@
       var allowed = Array.isArray(S.styles[S.base]) ? S.styles[S.base] : [];
       S.loras = S.loras.filter(function (lora) { return allowed.includes(lora.name); });
     }
-    var reason = cleanLine(result.reason, 500) || "已按共用参数策略匹配工作流与生成参数";
+    var reason = cleanLine(result.reason, 500) || "已按参数建议匹配工作流与生成参数";
     runtime.meta = {
       workflow: requestedWorkflow,
       baseId: baseId,
@@ -1797,7 +1839,7 @@
     var policy = window.Policy;
     if (!policy || typeof policy.resolve !== "function") {
       runtime.meta = null;
-      runtime.policyError = "共用参数策略尚未加载";
+      runtime.policyError = "参数建议器尚未就绪";
       S.extra.autoReason = runtime.policyError;
       S.extra.stepsUnavailable = true;
       S.extra.autoUnavailable = true;
@@ -2029,6 +2071,71 @@
     return 1;
   }
 
+  /**
+   * 提交相关参数的指纹：用来判断上次记住的后端方案是否还适用于当前设置。
+   * 只包含决定工作流/加速/步数的结构字段（不含提示词与强化文本），
+   * 参数没变时标签保持后端原值，参数一变就自动回落为「本机参考」。
+   */
+  function submissionKey() {
+    return JSON.stringify([
+      cleanLine(S.base, 240),
+      cleanLine(S.workflow, 160),
+      cleanLine(S.c2 && S.c2.family, 32) || "",
+      cleanLine(S.c2 && S.c2.accel, 32) || "",
+      cleanLine(S.c2 && S.c2.ratio, 16) || "",
+      cleanLine(S.c2 && S.c2.mp, 16) || "",
+      Number(S.width) || 0,
+      Number(S.height) || 0,
+      S.steps == null ? null : Number(S.steps),
+      Number(S.count) || 1,
+      cleanLine(S.ref, 512) || ""
+    ]);
+  }
+
+  /**
+   * 把后端 /plan 的返回收敛成展示用字段。字段一律从响应里读，缺哪个就不写哪个
+   * （兼容旧后端），绝不自己补算，也不拿本地 c2-policy 的结论冒充后端方案。
+   */
+  function normalizeBackendPlan(planned, key) {
+    if (!isRecord(planned)) return null;
+    var view = { source: "backend", key: key || "", capturedAt: Date.now() };
+    var steps = Number(planned.steps);
+    if (planned.steps !== undefined && planned.steps !== null && Number.isFinite(steps) && steps > 0) {
+      view.steps = Math.round(steps);
+    }
+    if (planned.accelerated !== undefined) view.accelerated = planned.accelerated === true;
+    var acceleration = cleanLine(planned.acceleration, 160);
+    if (acceleration) view.acceleration = acceleration;
+    var family = cleanLine(planned.family, 32);
+    if (family) view.family = family;
+    var workflow = cleanLine(planned.workflow, 160) || cleanLine(planned.id, 160);
+    if (workflow) view.workflow = workflow;
+    var signature = cleanLine(planned.planSignature, 160);
+    if (signature) view.planSignature = signature;
+    var baseName = cleanLine(planned.baseName, 240)
+      || cleanLine(planned.base, 240)
+      || cleanLine(planned.baseId, 160);
+    if (baseName) view.base = baseName;
+    var count = Number(planned.count);
+    if (Number.isFinite(count) && count > 0) view.count = Math.round(count);
+    if (planned.unverified === true) view.unverified = true;
+    return view;
+  }
+
+  function rememberBackendPlan(planned) {
+    var view = normalizeBackendPlan(planned, submissionKey());
+    runtime.backendPlan = view;
+    return view;
+  }
+
+  /** 只返回仍适用于当前参数的后端方案；参数改过就不再拿旧结论当提交方案。 */
+  function backendPlanView() {
+    var view = runtime.backendPlan;
+    if (!isRecord(view)) return null;
+    if (!view.key || view.key !== submissionKey()) return null;
+    return view;
+  }
+
   function plan() {
     var reason = auto();
     var original = String(S.prompt || "");
@@ -2049,15 +2156,33 @@
     if (S.c2.override.trim()) reasonParts.push("采用已确认的优化文本");
     else if (S.c2.enhance !== "关闭" && !optimized) reasonParts.push("尚未生成强化文本，将使用原文");
     if (family === "fibo2" && !S.ref) reasonParts.push("FIBO2 Edit Turbo 必须提供原图");
-    else if (family && EDIT_FAMILIES.includes(family)) {
+    else if (family && REFERENCE_EDIT_FAMILIES.includes(family)) {
       if (S.ref) reasonParts.push(family === "qwen" ? "有参考图时按原图编辑直接传入，无图文生图，跳过视觉反推" : "参考图将直接作为编辑原图传入，跳过视觉反推");
     } else if (S.ref && !isRecord(S.extra.refFusion)) reasonParts.push("参考图将在生成前实际反推并确认融合");
     else if (S.ref && isRecord(S.extra.refFusion)) reasonParts.push("参考图特征已融合进本次提示词");
+    // 本机 c2-policy 的结果只是提交前参考；能拿到后端 /plan 时，标签一律用
+    // 后端原值（steps / accelerated / acceleration / family / workflow / planSignature）。
+    var reference = {
+      steps: S.steps,
+      accelerated: local && meta.accelerated === true,
+      acceleration: local ? (meta.acceleration || "不可用") : (familyAuto ? "自动匹配" : "不可用"),
+      workflow: local ? S.workflow : "",
+      family: family || (local ? (meta.family || "") : "")
+    };
+    var backend = backendPlanView();
+    var merged = backend ? copy(reference) : reference;
+    if (backend) {
+      if (own(backend, "steps")) merged.steps = backend.steps;
+      if (own(backend, "accelerated")) merged.accelerated = backend.accelerated === true;
+      if (own(backend, "acceleration")) merged.acceleration = backend.acceleration;
+      if (own(backend, "family")) merged.family = backend.family;
+      if (own(backend, "workflow")) merged.workflow = backend.workflow;
+    }
     return {
       original: original,
       effective: effective,
       reason: reasonParts.join("；"),
-      acceleration: local ? (meta.acceleration || "不可用") : (familyAuto ? "自动匹配" : "不可用"),
+      acceleration: merged.acceleration,
       stepReason: local
         ? (finiteInteger(meta.steps, 1, 150) ? "共用策略匹配 " + meta.steps + " 步" : "模板未提供可确认的采样步数")
         : familyAuto
@@ -2066,16 +2191,22 @@
       megapixels: megapixels,
       rounds: rounds,
       optimized: optimized,
-      workflow: local ? S.workflow : "",
+      workflow: merged.workflow,
       baseId: local ? (meta.baseId || baseIdForName(S.base)) : "",
-      base: S.base,
-      family: family || (local ? (meta.family || "") : ""),
+      base: backend && own(backend, "base") ? backend.base : S.base,
+      family: merged.family,
       familyAuto: familyAuto,
       width: S.width,
       height: S.height,
-      steps: S.steps,
-      accelerated: local && meta.accelerated === true,
+      steps: merged.steps,
+      accelerated: merged.accelerated === true,
       params: local && isRecord(meta.params) ? copy(meta.params) : {},
+      // 方案来源：backend = 最近一次后端 /plan 原值；local = 本机参考（仅供提交前参考）。
+      planSource: backend ? "backend" : "local",
+      planSourceLabel: backend ? "服务端方案" : "本机参考",
+      planSignature: backend && backend.planSignature ? backend.planSignature : "",
+      backendPlan: backend ? copy(backend) : null,
+      localReference: reference,
       ok: available
     };
   }
@@ -2263,7 +2394,7 @@
           && normalizedModelName(model.name).toLowerCase() === normalizedModelName(targetName).toLowerCase();
       });
       if (sameTargetNames.length !== 1 || cleanLine(sameTargetNames[0].id, 160) !== targetId) {
-        return { ok: false, error: "目标底模文件名对应多个版本，不能安全预检" };
+        return { ok: false, error: "目标底模文件名对应多个版本，不能安全检查" };
       }
       var sourceBase = modelById(profile.baseId);
       if (!sourceBase || sourceBase.kind !== "base" || sourceBase.available !== true) {
@@ -2277,7 +2408,7 @@
           && normalizedModelName(model.name).toLowerCase() === normalizedModelName(sourceBase.name).toLowerCase();
       });
       if (sameSourceNames.length !== 1 || cleanLine(sameSourceNames[0].id, 160) !== cleanLine(sourceBase.id, 160)) {
-        return { ok: false, error: "来源底模文件名对应多个版本，不能安全预检" };
+        return { ok: false, error: "来源底模文件名对应多个版本，不能安全检查" };
       }
       var checkedProfile = profileSafety(profile);
       if (!checkedProfile.ok) return { ok: false, error: checkedProfile.reason };
@@ -2292,7 +2423,7 @@
       var preview = await api("preview", {
         id: workflowId,
         hash: profile.hash,
-        prompt: "换底模预检",
+        prompt: "换底模试算",
         count: 1,
         seed: 0,
         project: projectName(),
@@ -2300,17 +2431,17 @@
         modelSelection: selection
       });
       if (!isRecord(preview) || preview.modelApplied !== true || !sameSelection(preview.modelSelection, selection)) {
-        return { ok: false, error: "预检返回的底模与目标不一致，已拒绝适配" };
+        return { ok: false, error: "试算返回的底模与目标不一致，已拒绝适配" };
       }
       var changes = Array.isArray(preview.modelChanges) ? preview.modelChanges : null;
       if (!changes || !changes.length) {
-        return { ok: false, error: "预检会产生额外模型改动，已拒绝换底模" };
+        return { ok: false, error: "试算会产生额外模型改动，已拒绝换底模" };
       }
       var baseChanges = changes.filter(function (change) {
         return isRecord(change) && ["ckpt_name", "unet_name"].includes(change.field);
       });
       if (baseChanges.length !== 1) {
-        return { ok: false, error: "预检未得到唯一的底模绑定变更，已拒绝适配" };
+        return { ok: false, error: "试算没有得到唯一的底模变更，已拒绝适配" };
       }
       var change = baseChanges[0];
       var normalizedBefore = normalizedModelName(change.before).toLowerCase();
@@ -2320,14 +2451,14 @@
           || normalizedAfter !== normalizedModelName(targetName).toLowerCase()
           || !normalizedBefore
           || normalizedBefore !== normalizedModelName(profileBaseName(profile)).toLowerCase()) {
-        return { ok: false, error: "预检未得到唯一的底模绑定变更，已拒绝适配" };
+        return { ok: false, error: "试算没有得到唯一的底模变更，已拒绝适配" };
       }
       var sideChanges = changes.filter(function (item) { return item !== change; });
       var mossTurbo = mossTurboAcceleration(profile, target, false);
       if (sideChanges.length && (!mossTurbo || sideChanges.some(function (item) {
         return !allowedMossAcceleratorDisable(item);
       }))) {
-        return { ok: false, error: "预检会产生额外模型改动，已拒绝换底模" };
+        return { ok: false, error: "试算会产生额外模型改动，已拒绝换底模" };
       }
       var adapted = copy(profile);
       adapted.baseId = targetId;
@@ -2339,8 +2470,8 @@
       adapted.sourceBaseId = cleanLine(profile.baseId, 128);
       adapted.sourceBaseName = profileBaseName(profile);
       var reason = mossTurbo
-        ? "同架构模板换底模预检通过；不叠加加速件；" + acceleration.acceleration
-        : "同架构模板换底模预检通过";
+        ? "同架构模板换底模试算通过；不叠加加速件；" + acceleration.acceleration
+        : "同架构模板换底模试算通过";
       var alreadyAdded = S.profiles.some(function (item) {
         return item && cleanLine(item.id, 200) === workflowId
           && cleanLine(item.baseId, 128) === targetId;
@@ -2500,6 +2631,7 @@
     if (!autoMask && S.c2Revision !== undefined && S.c2Revision !== null && S.c2Revision !== "") {
       request.revision = copy(S.c2Revision);
     }
+    runtime.backendPlan = null;
     var planned = await api("plan", request);
     var blockers = Array.isArray(planned && planned.blockers)
       ? planned.blockers.map(function (item) {
@@ -2515,7 +2647,7 @@
     if (planned && (planned.ok === false || planned.blocked === true || (blockers.length && !planned.planId))) {
       var local = autoMask || (request.revision && request.revision.kind === "local-edit");
       var reason = blockers.map(function (item) { return item.message; }).filter(Boolean).join("；");
-      var rejected = Error((local ? "局部编辑未通过一致性预检：" : "生成计划未通过预检：")
+      var rejected = Error((local ? "局部编辑未通过一致性检查：" : "生成计划未通过检查：")
         + (reason || "请核对当前输入后重试"));
       rejected.blockers = blockers.length ? copy(blockers) : [{
         code: "plan_blocked",
@@ -2527,6 +2659,8 @@
     if (!isRecord(planned) || typeof planned.planId !== "string" || !planned.planId) {
       throw Error("生成计划未返回有效计划编号");
     }
+    // 后端方案已确认可用：记住它，网页计划标签/确认区直接展示后端原值。
+    rememberBackendPlan(planned);
     if (token.cancelled) {
       var cancelled = Error("已停止等待生成");
       cancelled.code = "CANCELLED";
@@ -2687,6 +2821,10 @@
     if (job.stage) log.push("任务 " + cleanLine(job.id || "", 80) + " · " + cleanLine(job.stage, 80));
     if (job.error) log.push("错误：" + safeError(job.error));
     if (!image) log.push("暂无图片");
+    // 任务终态分类：完成 / 失败（终态 + 非空错误 + 无可用图）/ 待核对（中断）/
+    // 仍在处理。只有真正的失败才出失败卡片，排队与运行中的任务一律正常。
+    var jobStateInfo = jobState(job, image);
+    var failure = jobStateInfo.failure;
     return {
       id: id,
       src: savedImageSrc(imageId),
@@ -2704,10 +2842,121 @@
       fav: favoritesCache.has(id),
       trash: trash,
       pending: pending,
+      failed: jobStateInfo.status === "failed",
+      uncertain: jobStateInfo.uncertain === true,
+      jobState: jobStateInfo.status,
+      failure: failure,
       review: image && image.selected === true ? "推荐" : (pending ? "待选" : ""),
       round: null,
       lab: job.experiment === true || /^c2lab-/.test(job.project || "")
     };
+  }
+
+  /**
+   * 任务是否已有终态标记。studio.js 在 finally 里用 `j.end = Date.now()` 收尾，
+   * 所以 end 存在（数值或可解析字符串）才代表任务已经结束；排队/运行中的任务
+   * 没有 end，绝不能按失败处理。
+   */
+  function jobEnded(job) {
+    if (!isRecord(job)) return false;
+    var end = job.end;
+    if (end === true) return true;
+    if (typeof end === "number") return Number.isFinite(end) && end > 0;
+    if (typeof end === "string") {
+      var text = end.trim();
+      if (!text || text === "0" || text === "false") return false;
+      if (/^\d+$/.test(text)) return Number(text) > 0;
+      return !Number.isNaN(Date.parse(text));
+    }
+    return false;
+  }
+
+  function usableJobImage(image) {
+    return Boolean(image && typeof image.image_id === "string" && image.image_id.trim());
+  }
+
+  function jobUncertain(job) {
+    if (!isRecord(job)) return false;
+    if (job.uncertain === true) return true;
+    return cleanLine(job.stage, 40) === "待核对";
+  }
+
+  /**
+   * 任务状态机（唯一判定入口）：
+   * - 有可用图 → done（不再报失败；uncertain 仍然单独标记出来）
+   * - 无图 + uncertain / stage「待核对」 → uncertain（待核对卡片，禁止重跑）
+   * - 无图 + 已结束 + 非空 error → failed（失败卡片：原因 + 处理办法）
+   * - 其余（排队、运行中、没有错误）→ pending（不出任何失败/核对卡片）
+   */
+  function jobState(job, image) {
+    if (!isRecord(job)) return { status: "pending", failure: null, uncertain: false };
+    var uncertain = jobUncertain(job);
+    if (usableJobImage(image)) {
+      return { status: "done", failure: null, uncertain: uncertain };
+    }
+    if (uncertain) {
+      return { status: "uncertain", failure: uncertainFailure(job), uncertain: true };
+    }
+    var rawError = job.error == null ? "" : String(job.error).trim();
+    if (!rawError || !jobEnded(job)) {
+      return { status: "pending", failure: null, uncertain: false };
+    }
+    return { status: "failed", failure: failedJobFailure(rawError), uncertain: false };
+  }
+
+  /** 失败任务卡片内容：失败 + 原因 + 处理办法。 */
+  function failedJobFailure(rawError) {
+    var message = safeError(rawError);
+    if (!message) return null;
+    var reason = message;
+    var advice = "请检查服务状态与提示词后重试。";
+    if (/ComfyUI|服务|连接|未就绪|启动/.test(reason)) advice = "到「设置 → 首次启动自检」确认 ComfyUI 已连接，再回到这里重试。";
+    else if (/模型|LoRA|底模|缺少/.test(reason)) advice = "到「设置 → 模型目录」重新扫描模型，确认提示里点名的文件已放进模型目录。";
+    else if (/提示词|内容|参数|尺寸/.test(reason)) advice = "调整需求或画幅后重试；也可以先把需求写短一点。";
+    else if (/额度|超时|网络/.test(reason)) advice = "稍等片刻后重试，或换一个更小的画幅。";
+    return {
+      title: "生成失败",
+      reason: reason.slice(0, 300),
+      advice: advice,
+      uncertain: false
+    };
+  }
+
+  /**
+   * 中断/待核对任务：后端已明确提示「勿重复提交」，所以这里既不能说"确认连接后重试"，
+   * 也不能引导重跑；只给出核对入口（reconcile）。
+   */
+  function uncertainFailure(job) {
+    var message = safeError(job && job.error);
+    var known = isRecord(job) && job.error != null && String(job.error).trim() !== "";
+    var reason = known
+      ? message
+      : "任务在提交或等待结果时中断，服务端尚未确认最终产物。";
+    return {
+      title: "待核对",
+      reason: reason.slice(0, 300),
+      advice: "请先点「核对任务」让服务端确认队列结果；确认前不要重复提交，以免出现重复作品。",
+      uncertain: true
+    };
+  }
+
+  /**
+   * 失败任务的用户可见说明：失败 + 原因 + 处理办法。
+   * 只在任务确实失败（已结束、有非空 error、且没有可用图片）时返回；
+   * 排队中/运行中/待核对任务一律返回 null —— 待核对不是失败，它有自己的
+   * `uncertainCard()` 卡片。以前这里直接返回 `jobState().failure`，于是有图但
+   * uncertain 的任务也会拿到一个非空「失败」对象，调用方很容易误判成可重试。
+   */
+  function jobFailure(job, image) {
+    var state = jobState(job, image);
+    if (state.uncertain === true || state.status === "uncertain") return null;
+    return state.failure;
+  }
+
+  /** 待核对任务（uncertain）的卡片内容；普通任务返回 null。 */
+  function uncertainCard(job, image) {
+    var state = jobState(job, image);
+    return state.uncertain ? state.failure : null;
   }
 
   function mapParentIds(items) {
@@ -2775,6 +3024,28 @@
     applyStateJobs(state && Array.isArray(state.jobs) ? state.jobs : [], options);
     S.extra.busy = Boolean(state && state.busy);
     return state;
+  }
+
+  /**
+   * 核对中断（uncertain）任务：只调用后端既有 reconcile 路由确认队列结果，
+   * 绝不重新提交生成。返回后端原始结果，调用方按 images / uncertain 展示。
+   */
+  async function reconcileJob(jobId) {
+    var id = cleanLine(jobId, 256);
+    if (!id) throw Error("缺少需要核对的任务编号");
+    emitProgress("正在核对中断任务", 0, 1);
+    var reply = await api("reconcile", { id: id });
+    try { await refreshState({ preserveActive: true }); }
+    catch (error) {
+      try { sync(); } catch (ignored) {}
+    }
+    var stage = cleanLine(reply && reply.stage, 80);
+    var count = Number(reply && reply.images);
+    var stillUncertain = Boolean(reply && reply.uncertain === true);
+    if (stillUncertain) toast("核对完成：服务端仍在等待结果，请稍后再核对一次；不要重复提交");
+    else if (Number.isFinite(count) && count > 0) toast("核对完成：找回 " + Math.round(count) + " 张成图" + (stage ? "（" + stage + "）" : ""));
+    else toast("核对完成：任务已结束" + (stage ? "（" + stage + "）" : ""));
+    return reply;
   }
 
   async function init() {
@@ -3700,8 +3971,10 @@
       throw blockerError("请填写局部修改指令，明确描述选区内的变化。", "instruction_required", "prompt");
     }
     var family = cleanLine(local.family, 20).toLowerCase();
-    if (!LOCAL_EDIT_FAMILIES.includes(family)) {
-      throw blockerError("请明确选择 Qwen、FIBO2、MOSS 或 Krea2 局部编辑系列。", "family_required", "family");
+    // 「自动」= 不传 family，由后端按 qwen → fibo2 → krea2 → moss 的优先级选择；
+    // 只有写了无法识别的系列名时才拦截。
+    if (family && !LOCAL_EDIT_FAMILIES.includes(family)) {
+      throw blockerError("局部编辑系列无法识别，请选择「自动」、Qwen、FIBO2、MOSS 或 Krea2。", "family_invalid", "family");
     }
     var mode = cleanLine(local.mode, 20).toLowerCase();
     var autoMask = !isRecord(local.mask) && (mode === "online" || mode === "auto");
@@ -3714,9 +3987,9 @@
         source: "create",
         session: sessionId(),
         autoMask: true,
-        editSource: source,
-        family: family
+        editSource: source
       };
+      if (family) autoInput.family = family;
       var target = cleanLine(local.target, 80);
       if (target) autoInput.target = target;
       if (autoSelection) autoInput.modelSelection = autoSelection;
@@ -3749,10 +4022,10 @@
       session: sessionId(),
       editSource: source,
       mask: mask,
-      family: family,
       width: originalSize.width,
       height: originalSize.height
     };
+    if (family) input.family = family;
     if (modelSelection) input.modelSelection = modelSelection;
     return {
       input: input,
@@ -3806,7 +4079,7 @@
         return false;
       }
       var editSourceInfo = null;
-      if (family && EDIT_FAMILIES.includes(family)) {
+      if (family && REFERENCE_EDIT_FAMILIES.includes(family)) {
         editSourceInfo = editSourceFromReference();
         if (!editSourceInfo.ok) {
           toast(editSourceInfo.error);
@@ -3837,7 +4110,7 @@
       if (enhanced.degraded) toast("AI 强化暂不可用，已使用原始需求：" + enhanced.error);
       if (token.cancelled) return false;
       var promptForRun = enhanced.text || String(S.prompt || "").trim();
-      var directEdit = Boolean(family && EDIT_FAMILIES.includes(family) && S.ref);
+      var directEdit = Boolean(family && REFERENCE_EDIT_FAMILIES.includes(family) && S.ref);
       if (S.ref && !directEdit) {
         var fused;
         try {
@@ -4174,7 +4447,28 @@
     refreshCatalog: refreshCatalog,
     refreshState: refreshState,
     refreshTasks: refreshState,
-    selectWorkflow: selectWorkflow
+    selectWorkflow: selectWorkflow,
+    reconcileJob: reconcileJob,
+    backendPlan: function () { return backendPlanView(); },
+    localEditFamilies: function () { return LOCAL_EDIT_FAMILIES.slice(); },
+    // 仅供测试读取内部实现（真实 safeError / 状态机，不用替身）。
+    __test: {
+      safeError: safeError,
+      jobState: jobState,
+      jobFailure: jobFailure,
+      uncertainCard: uncertainCard,
+      itemFromJob: itemFromJob,
+      itemsFromJobs: itemsFromJobs,
+      normalizeItem: normalizeItem,
+      normalizeFailure: normalizeFailure,
+      normalizeState: normalizeState,
+      normalizeBackendPlan: normalizeBackendPlan,
+      backendPlanView: backendPlanView,
+      setBackendPlan: function (planned) { runtime.backendPlan = planned || null; },
+      submissionKey: submissionKey,
+      state: function () { return S; },
+      runtime: function () { return runtime; }
+    }
   };
 
   loadSidecars();

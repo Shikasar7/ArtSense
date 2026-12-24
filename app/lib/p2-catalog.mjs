@@ -240,15 +240,18 @@ export function openCatalog(file){
  function ensureOpen(){
   if(closed)throw new Error('模型档案库已关闭')
  }
- function sync(models){
+ // markMissing=false 供渐进扫描的"列目录"阶段使用：此时 models 只是本次
+ // 已确认（缓存命中）的那部分，不能用它推断其余旧模型已从磁盘删除。
+ function sync(models,{markMissing=true}={}){
   ensureOpen()
+  if(typeof markMissing!=='boolean')throw new TypeError('sync(models,{markMissing}) 需要布尔值')
   const unique=normalizeModels(models)
   return transaction(db,()=>{
    const now=Date.now()
    const readVersion=db.prepare(`SELECT ${VERSION_COLUMNS} FROM catalog_versions WHERE id=?`)
    const insertVersion=db.prepare(`INSERT INTO catalog_versions(${VERSION_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
    const updateVersion=db.prepare(`UPDATE catalog_versions SET kind=?,name=?,family=?,available=?,paths=?,tags=?,trigger_words=?,source=?,updated_at=? WHERE id=?`)
-   const markMissing=db.prepare('UPDATE catalog_versions SET available=0,updated_at=? WHERE id=?')
+   const markMissingRow=db.prepare('UPDATE catalog_versions SET available=0,updated_at=? WHERE id=?')
    const insertHistory=db.prepare('INSERT INTO catalog_history(model_id,event,at,from_name,to_name,changes) VALUES(?,?,?,?,?,?)')
    const summary={received:models.length,added:0,updated:0,unchanged:0,missing:0}
    for(const next of unique.values()){
@@ -274,10 +277,10 @@ export function openCatalog(file){
     insertHistory.run(next.id,event,now,renamed?previous.name:null,renamed?next.name:null,JSON.stringify(changes))
     summary.updated++
    }
-   const available=db.prepare('SELECT id FROM catalog_versions WHERE available=1 ORDER BY id').all()
+   const available=markMissing?db.prepare('SELECT id FROM catalog_versions WHERE available=1 ORDER BY id').all():[]
    for(const {id} of available){
     if(unique.has(id))continue
-    markMissing.run(now,id)
+    markMissingRow.run(now,id)
     insertHistory.run(id,'missing',now,null,null,JSON.stringify({available:{from:true,to:false}}))
     summary.missing++
    }

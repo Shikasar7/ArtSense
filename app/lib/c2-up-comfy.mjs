@@ -23,6 +23,20 @@ const MODEL_PIXEL_LIMIT = 100_000_000
 const DEFAULT_POLL_MS = 500
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+// Batch 3：通用 upscale_models 引擎（4x-UltraSharp / RealESRGAN 等）。
+const GENERIC_ENGINE = 'upscale-model'
+const GENERIC_UPSCALER = '通用放大模型'
+const UPSCALE_MODEL_LOADER = 'UpscaleModelLoader'
+const UPSCALE_MODEL_APPLY = 'ImageUpscaleWithModel'
+const UPSCALE_MODEL_NODES = ['LoadImage', UPSCALE_MODEL_LOADER, UPSCALE_MODEL_APPLY, 'ImageScale', 'SaveImage']
+const UPSCALE_MODEL_EXT = /\.(?:safetensors|pth|pt|ckpt|onnx)$/i
+const UPSCALE_MODEL_FAMOUS = /(?:^|[^a-z0-9])(?:ultrasharp|realesrgan|esrgan|swinir|hat|nomos|lollypop|remacri|siax|aniscale|waifu2x|realcugan|ultramix)(?=$|[^a-z0-9])/i
+// 原生倍率标记，按可信度排序：x<N>plus（RealESRGAN）> _x<N>_（SwinIR-L_x4）> <N>x（4x-UltraSharp / 2xNomosUni）。
+const UPSCALE_SCALE_PATTERNS = [
+  /(?:^|[^a-z0-9])x([2348])plus(?=$|[^a-z0-9])/,
+  /(?:^|[^a-z0-9])x([2348])(?=$|[^a-z0-9])/,
+  /(?:^|[^a-z0-9])([2348])x(?=$|[^0-9])/,
+]
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -91,6 +105,39 @@ function isThreeBModel(name) {
     && /(?:^|[^a-z0-9])3b(?:[^a-z0-9]|$)/i.test(name)
 }
 
+/**
+ * 放大模型的原生倍率：只按文件名里的显式倍率标记识别 2/3/4/8，识别不到返回 0（未知）。
+ * 不再用「知名模型就默认 4x」的兜底，避免把未知/2x 模型伪装成 4x。
+ */
+export function upscaleModelScale(name) {
+  if (typeof name !== 'string' || !name.trim()) return 0
+  const leaf = name.replaceAll('\\', '/').split('/').pop().toLowerCase()
+  if (!leaf) return 0
+  for (const pattern of UPSCALE_SCALE_PATTERNS) {
+    const match = pattern.exec(leaf)
+    if (match) return Number(match[1])
+  }
+  return 0
+}
+
+export function isGenericUpscaleModel(name) {
+  if (typeof name !== 'string' || !name.trim() || CONTROL.test(name)) return false
+  if (/seed[_ -]?vr[_ -]?2/i.test(name)) return false
+  if (!UPSCALE_MODEL_EXT.test(name)) return false
+  return UPSCALE_MODEL_FAMOUS.test(name) || upscaleModelScale(name) > 0
+}
+
+/** upscale_models 目录里的通用放大模型（含原生倍率）。 */
+export function genericUpscaleModels(info) {
+  const source = isRecord(info) ? info : {}
+  const names = [...new Set(enumsForNode(source[UPSCALE_MODEL_LOADER], /^(?:model_name|upscale_model_name)$/i))]
+    .filter(isGenericUpscaleModel)
+  const models = names
+    .map(name => ({name, scale: upscaleModelScale(name)}))
+    .sort((left, right) => left.name.localeCompare(right.name))
+  return models
+}
+
 function pickOption(options, preferred, fallback) {
   for (const value of preferred) {
     if (options.includes(value)) return value
@@ -113,7 +160,7 @@ export function unavailableCapabilities(reason = '当前环境不支持 SeedVR2 
   }
 }
 
-export function comfyCapabilities(info) {
+export function seedvr2Capabilities(info) {
   const source = isRecord(info) ? info : {}
   const missingNodes = SEEDVR2_REQUIRED_NODES.filter(name => !isRecord(source[name]))
   const unetOptions = enumsForNode(source.UNETLoader, /^(?:unet_name|model_name)$/i)
@@ -162,19 +209,90 @@ export function comfyCapabilities(info) {
   }
 }
 
+/**
+ * 引擎能力：SeedVR2 7B 与通用 upscale_models 各自独立判定，任一可用即可超分。
+ * 通用引擎只要求 UpscaleModelLoader + ImageUpscaleWithModel 与至少一个放大模型。
+ */
+export function comfyCapabilities(info) {
+  const source = isRecord(info) ? info : {}
+  const seed = seedvr2Capabilities(source)
+  const missingNodes = UPSCALE_MODEL_NODES.filter(name => !isRecord(source[name]))
+  const models = genericUpscaleModels(source)
+  const generic = {
+    available: !missingNodes.length && models.length > 0,
+    engine: GENERIC_ENGINE,
+    upscaler: GENERIC_UPSCALER,
+    models,
+    upscaleMethod: preferredScaleMethod(source),
+    reason: '',
+  }
+  if (!generic.available) {
+    generic.reason = missingNodes.length
+      ? `缺少通用放大节点：${missingNodes.join('、')}`
+      : '未在 upscale_models 中检测到通用放大模型（如 4x-UltraSharp、RealESRGAN_x4plus）'
+  }
+  const available = seed.available || generic.available
+  return {
+    available,
+    engine: seed.available ? SEEDVR2_ENGINE : generic.available ? GENERIC_ENGINE : SEEDVR2_ENGINE,
+    upscaler: seed.available ? SEEDVR2_UPSCALER : generic.available ? GENERIC_UPSCALER : SEEDVR2_UPSCALER,
+    unet: seed.unet,
+    vae: seed.vae,
+    scales: [...SUPPORTED_SCALES],
+    models: [
+      ...(seed.available ? [SEEDVR2_UPSCALER] : []),
+      ...models.map(model => model.name),
+    ],
+    modes: available ? ['auto'] : [],
+    reason: available ? '' : (seed.reason || generic.reason),
+    upscaleMethod: seed.upscaleMethod,
+    colorCorrectionMethod: seed.colorCorrectionMethod,
+    seedvr2: seed,
+    generic,
+    info: source,
+  }
+}
+
 export function publicCapabilities(capabilities) {
   const source = isRecord(capabilities) ? capabilities : unavailableCapabilities()
   const available = source.available === true
+  const seed = isRecord(source.seedvr2) ? source.seedvr2 : null
+  const generic = isRecord(source.generic) ? source.generic : null
+  const genericModels = generic && Array.isArray(generic.models)
+    ? generic.models
+      .filter(item => isRecord(item) && typeof item.name === 'string')
+      // 0 表示原生倍率未知：如实透出，不再默认标成 4x。
+      .map(item => ({name: item.name.slice(0, 512), scale: Number(item.scale) || 0}))
+    : []
+  const engines = [
+    {
+      id: SEEDVR2_ENGINE,
+      label: SEEDVR2_UPSCALER,
+      available: seed?.available === true,
+      models: seed?.available === true ? [SEEDVR2_UPSCALER] : [],
+      reason: seed?.available === true ? '' : String(seed?.reason ?? source.reason ?? '当前环境不支持 SeedVR2 7B').slice(0, 360),
+    },
+    {
+      id: GENERIC_ENGINE,
+      label: GENERIC_UPSCALER,
+      available: generic?.available === true,
+      models: genericModels,
+      reason: generic?.available === true ? '' : String(generic?.reason ?? '未检测到通用放大模型').slice(0, 360),
+    },
+  ]
   return {
     available,
-    engine: SEEDVR2_ENGINE,
-    upscaler: SEEDVR2_UPSCALER,
+    engine: typeof source.engine === 'string' ? source.engine : SEEDVR2_ENGINE,
+    upscaler: typeof source.upscaler === 'string' ? source.upscaler : SEEDVR2_UPSCALER,
     models: available && Array.isArray(source.models) ? [...source.models] : [],
+    // 通用放大模型单独列一份，前端可直接展示"4x-UltraSharp / RealESRGAN …"。
+    upscaleModels: available ? genericModels : [],
+    engines,
     modes: available && Array.isArray(source.modes) ? [...source.modes] : [],
     scales: [...SUPPORTED_SCALES],
     reason: available ? '' : (typeof source.reason === 'string' && source.reason.trim()
       ? source.reason.trim().slice(0, 360)
-      : '当前环境不支持 SeedVR2 7B'),
+      : '当前没有可用的超分引擎'),
   }
 }
 
@@ -206,6 +324,7 @@ export function resolveUpscalePlan({
   scale,
   model = '',
   targetPixels,
+  engine = '',
 }) {
   const requestedMode = mode === undefined || mode === null || mode === ''
     ? 'auto'
@@ -223,26 +342,139 @@ export function resolveUpscalePlan({
   if (Number.isFinite(targetPixels) && targetPixels > MODEL_PIXEL_LIMIT) {
     throw Error('输出像素过大，已阻止本次超分以保护显存')
   }
-  if (!isRecord(capabilities) || capabilities.available !== true
-    || typeof capabilities.unet !== 'string' || !capabilities.unet
-    || typeof capabilities.vae !== 'string' || !capabilities.vae) {
+  if (!isRecord(capabilities) || capabilities.available !== true) {
     const reason = isRecord(capabilities) && typeof capabilities.reason === 'string' && capabilities.reason.trim()
       ? capabilities.reason.trim()
       : '运行环境未就绪'
-    throw Error(`SeedVR2 7B 当前不可用：${reason}`)
+    throw Error(`超分引擎当前不可用：${reason}`)
   }
+  const seed = isRecord(capabilities.seedvr2) ? capabilities.seedvr2 : null
+  const seedAvailable = seed?.available === true
+    && typeof seed.unet === 'string' && seed.unet
+    && typeof seed.vae === 'string' && seed.vae
+  const generic = isRecord(capabilities.generic) ? capabilities.generic : null
+  const genericModels = generic && Array.isArray(generic.models)
+    ? generic.models.filter(item => isRecord(item) && typeof item.name === 'string' && item.name)
+    : []
+  const requestedEngine = engine === GENERIC_ENGINE || engine === SEEDVR2_ENGINE ? engine : ''
+
+  function genericPlan(modelRow) {
+    return {
+      engine: GENERIC_ENGINE,
+      upscaler: GENERIC_UPSCALER,
+      mode: 'auto',
+      requestedMode,
+      scale: numericScale,
+      model: modelRow.name,
+      // 0 = 文件名里没有倍率标记；buildUpscaleWorkflow 会用精确尺寸缩放兜底。
+      nativeScale: upscaleModelScale(modelRow.name),
+      upscaleMethod: generic?.upscaleMethod || capabilities.upscaleMethod || 'lanczos',
+    }
+  }
+  function seedPlan() {
+    return {
+      engine: SEEDVR2_ENGINE,
+      upscaler: SEEDVR2_UPSCALER,
+      mode: 'auto',
+      requestedMode,
+      scale: numericScale,
+      model: SEEDVR2_UPSCALER,
+      unet: seed.unet,
+      vae: seed.vae,
+      upscaleMethod: capabilities.upscaleMethod || 'lanczos',
+      colorCorrectionMethod: capabilities.colorCorrectionMethod || 'wavelet',
+    }
+  }
+  function knownScale(row) {
+    return upscaleModelScale(isRecord(row) && typeof row.name === 'string' ? row.name : '')
+  }
+  function genericForScale() {
+    const known = genericModels.filter(item => knownScale(item) > 0)
+    const exact = known.find(item => knownScale(item) === numericScale)
+    if (exact) return exact
+    // 优先选能覆盖目标倍率的最小原生倍率；都不够时选最大的原生倍率（再做精确放大）。
+    const bigger = known
+      .filter(item => knownScale(item) > numericScale)
+      .sort((left, right) => knownScale(left) - knownScale(right))[0]
+    if (bigger) return bigger
+    const biggest = [...known].sort((left, right) => knownScale(right) - knownScale(left))[0]
+    // 所有模型倍率都未知时仍可显式选一个，由精确尺寸缩放兜底。
+    return biggest ?? genericModels[0]
+  }
+
+  if (explicitModel) {
+    if (seedAvailable && explicitModel === SEEDVR2_UPSCALER) return seedPlan()
+    const match = genericModels.find(item => item.name === explicitModel)
+    if (match) return genericPlan(match)
+    throw Error('没有此放大模型，请先重新扫描 upscale_models 目录')
+  }
+  if (requestedEngine === SEEDVR2_ENGINE) {
+    if (!seedAvailable) throw Error(`SeedVR2 7B 当前不可用：${seed?.reason || capabilities.reason || '运行环境未就绪'}`)
+    return seedPlan()
+  }
+  if (requestedEngine === GENERIC_ENGINE) {
+    if (!genericModels.length) throw Error(`通用放大模型当前不可用：${generic?.reason || capabilities.reason || '未检测到 upscale_models'}`)
+    return genericPlan(genericForScale())
+  }
+  // auto：优先与倍率匹配的通用放大模型（4x 请求优先 4x 模型），
+  // 没有合适的通用模型时退回 SeedVR2 7B。
+  if (genericModels.length && genericModels.some(item => knownScale(item) === numericScale)) {
+    return genericPlan(genericForScale())
+  }
+  if (seedAvailable) return seedPlan()
+  if (genericModels.length) return genericPlan(genericForScale())
+  throw Error(`超分引擎当前不可用：${capabilities.reason || '运行环境未就绪'}`)
+}
+
+/**
+ * 目标尺寸：原图宽高 × 请求倍率后四舍五入（至少 1 像素）。
+ * ImageScale 是像素空间节点，没有潜空间 VAE 的 8 倍数约束；这里不做 8 对齐，
+ * 否则 100×80 的 1.5x 会报成 152×120，与请求倍率不符。原图尺寸本身是 8 的倍数时结果自然仍是 8 的倍数。
+ */
+export function upscaleTargetSize(width, height, scale) {
+  const sourceWidth = Number(width)
+  const sourceHeight = Number(height)
+  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth < 1 || sourceHeight < 1) {
+    throw Error('原图尺寸无效')
+  }
+  const numeric = Number(scale)
+  if (!Number.isFinite(numeric) || !SCALE_SET.has(numeric)) throw Error('倍率仅支持 1.5、2 或 4')
   return {
-    engine: SEEDVR2_ENGINE,
-    upscaler: SEEDVR2_UPSCALER,
-    mode: 'auto',
-    requestedMode,
-    scale: numericScale,
-    model: SEEDVR2_UPSCALER,
-    unet: capabilities.unet,
-    vae: capabilities.vae,
-    upscaleMethod: capabilities.upscaleMethod || 'lanczos',
-    colorCorrectionMethod: capabilities.colorCorrectionMethod || 'wavelet',
+    width: Math.max(1, Math.round(sourceWidth * numeric)),
+    height: Math.max(1, Math.round(sourceHeight * numeric)),
   }
+}
+
+/**
+ * 执行前复核：capabilities 是重新探测的实时结果，plan 是排期时算出的方案。
+ * 模型被移走/改名（或 SeedVR2 组件消失）时用既有文案直接拒绝，避免提交引用缺失文件的工作流。
+ */
+export function assertUpscalePlanAvailable(capabilities, plan) {
+  if (!isRecord(plan)) throw Error('超分计划无效')
+  const source = isRecord(capabilities) ? capabilities : {}
+  if (plan.engine === SEEDVR2_ENGINE) {
+    const seed = isRecord(source.seedvr2) ? source.seedvr2 : null
+    const available = seed?.available === true
+      && typeof seed.unet === 'string' && seed.unet
+      && typeof seed.vae === 'string' && seed.vae
+      && (!plan.unet || plan.unet === seed.unet)
+    if (!available) {
+      throw Error(`SeedVR2 7B 当前不可用：${seed?.reason || source.reason || '运行环境未就绪'}`)
+    }
+    return plan
+  }
+  if (plan.engine !== GENERIC_ENGINE) throw Error('超分计划无效')
+  const generic = isRecord(source.generic) ? source.generic : null
+  if (generic?.available !== true) {
+    throw Error(`通用放大模型当前不可用：${generic?.reason || source.reason || '未检测到 upscale_models'}`)
+  }
+  const models = Array.isArray(generic.models) ? generic.models : []
+  const name = typeof plan.model === 'string' ? plan.model : ''
+  const found = name
+    ? models.some(item => isRecord(item) && item.name === name)
+    : false
+  if (!found) throw Error('没有此放大模型，请先重新扫描 upscale_models 目录')
+  return plan
 }
 
 export function buildUpscaleWorkflow({
@@ -252,6 +484,52 @@ export function buildUpscaleWorkflow({
   height,
   scale,
 }) {
+  if (isRecord(plan) && plan.engine === GENERIC_ENGINE) {
+    if (typeof plan.model !== 'string' || !plan.model || CONTROL.test(plan.model)) {
+      throw Error('通用放大模型名称无效')
+    }
+    if (typeof uploadedName !== 'string' || !uploadedName || CONTROL.test(uploadedName)) {
+      throw Error('临时输入文件名无效')
+    }
+    const numeric = Number(scale ?? plan.scale)
+    if (!SCALE_SET.has(numeric)) throw Error('倍率仅支持 1.5、2 或 4')
+    const target = upscaleTargetSize(width, height, numeric)
+    // 原生倍率未知（0）时一样可以用精确尺寸兜底：先按模型放大，再缩放到目标尺寸。
+    const nativeScale = Number(plan.nativeScale) > 0 ? Number(plan.nativeScale) : upscaleModelScale(plan.model)
+    // 只有请求倍率与模型原生倍率完全一致时才走纯原生路径，不额外缩放。
+    const pureNative = nativeScale > 0 && Math.abs(nativeScale - numeric) < 1e-9
+    const workflow = {
+      1: {class_type: 'LoadImage', inputs: {image: uploadedName}},
+      2: {class_type: UPSCALE_MODEL_LOADER, inputs: {model_name: plan.model}},
+      3: {class_type: UPSCALE_MODEL_APPLY, inputs: {upscale_model: ['2', 0], image: ['1', 0]}},
+    }
+    let saveFrom = '3'
+    let saveId = '4'
+    if (!pureNative) {
+      // 非原生倍率不再用 scale_by 比例（1.5x 会先 4x 再按浮点比例缩），
+      // 改为 ImageScale 精确宽高：目标是原图 × 请求倍率，与模型原生倍率无关。
+      workflow[4] = {
+        class_type: 'ImageScale',
+        inputs: {
+          image: [saveFrom, 0],
+          upscale_method: plan.upscaleMethod || 'lanczos',
+          width: target.width,
+          height: target.height,
+          crop: 'disabled',
+        },
+      }
+      saveFrom = '4'
+      saveId = '5'
+    }
+    workflow[saveId] = {class_type: 'SaveImage', inputs: {images: [saveFrom, 0], filename_prefix: ''}}
+    return {
+      workflow,
+      targetWidth: target.width,
+      targetHeight: target.height,
+      nativeScale,
+      pureNative,
+    }
+  }
   if (!isRecord(plan) || plan.engine !== SEEDVR2_ENGINE
     || typeof plan.unet !== 'string' || !plan.unet
     || typeof plan.vae !== 'string' || !plan.vae) {
@@ -267,8 +545,9 @@ export function buildUpscaleWorkflow({
   if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth < 1 || sourceHeight < 1) {
     throw Error('原图尺寸无效')
   }
-  const targetWidth = Math.max(1, Math.round(sourceWidth * numericScale))
-  const targetHeight = Math.max(1, Math.round(sourceHeight * numericScale))
+  const target = upscaleTargetSize(sourceWidth, sourceHeight, numericScale)
+  const targetWidth = target.width
+  const targetHeight = target.height
   const workflow = {
     1: {
       class_type: 'LoadImage',

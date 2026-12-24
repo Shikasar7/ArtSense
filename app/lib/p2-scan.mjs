@@ -146,10 +146,13 @@ for (const [family, aliases] of Object.entries({
 }
 
 class FileProblem extends Error {
-  constructor(code, message) {
+  constructor(code, message, osCode) {
     super(message);
     this.name = 'FileProblem';
     this.code = code;
+    // 原始系统错误码（ENOENT/EBUSY/EPERM/EACCES…）。档案服务据此区分
+    // "文件真的没了"与"暂时读不到，不能把旧档案标 missing"。
+    this.osCode = typeof osCode === 'string' ? osCode : '';
   }
 }
 
@@ -166,8 +169,29 @@ function throwIfAborted(signal) {
   if (signal?.aborted) throw abortReason(signal);
 }
 
-function warning(code, filePath, message) {
-  return { code, path: filePath, message };
+function warning(code, filePath, message, extra) {
+  return { code, path: filePath, message, ...(extra ?? {}) };
+}
+
+/**
+ * 快速指纹：只读 stat（size + mtimeNs），不读文件内容。
+ * 大目录扫描先用它判断"是否已入库且未变化"，避免整库重复算 SHA-256。
+ */
+async function fileFingerprint(filePath) {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    if (!info.isFile()) return null;
+    return { size: String(info.size), mtimeNs: String(info.mtimeNs), key: `${info.size}:${info.mtimeNs}` };
+  } catch {
+    return null;
+  }
+}
+
+/** 尚未算完哈希时的临时身份：路径 + 指纹决定，重扫保持稳定。 */
+function provisionalIdentity(filePath, fingerprint) {
+  return createHash('sha256')
+    .update(`provisional:${path.resolve(filePath)}:${fingerprint.key}`)
+    .digest('hex');
 }
 
 function isRecord(value) {
@@ -335,7 +359,7 @@ async function inspectModelFile(filePath, signal) {
     handle = await open(filePath, 'r');
   } catch (error) {
     throwIfAborted(signal);
-    throw new FileProblem('file_unreadable', `无法打开文件: ${error.code ?? error.message}`);
+    throw new FileProblem('file_unreadable', `无法打开文件: ${error.code ?? error.message}`, error.code);
   }
 
   try {
@@ -396,7 +420,7 @@ async function inspectModelFile(filePath, signal) {
   } catch (error) {
     throwIfAborted(signal);
     if (error instanceof FileProblem) throw error;
-    if (typeof error?.code === 'string') throw new FileProblem('file_unreadable', `读取文件失败: ${error.code}`);
+    if (typeof error?.code === 'string') throw new FileProblem('file_unreadable', `读取文件失败: ${error.code}`, error.code);
     throw error;
   } finally {
     try {
@@ -474,16 +498,44 @@ async function visitDirectory(kind, logicalRoot, canonicalRoot, logicalDir, real
       continue;
     }
     let inspected;
-    try {
-      inspected = await inspectModelFile(realFile, signal);
-    } catch (error) {
-      throwIfAborted(signal);
-      if (error instanceof FileProblem) {
-        warnings.push(warning(error.code, absoluteFile, error.message));
-        continue;
+    const fingerprint = await fileFingerprint(realFile);
+    const saved = fingerprint && context.cache?.get(realFile);
+    if (saved && fingerprint && saved.fingerprint === fingerprint.key) {
+      inspected = saved.result;
+      context.stats.cached += 1;
+    } else if (context.progressive && fingerprint) {
+      // 先入库：不读文件内容，立即用临时身份入档；真正的哈希交给后台。
+      inspected = {
+        sha256: provisionalIdentity(realFile, fingerprint),
+        family: 'unknown',
+        triggerWords: [],
+        source: 'unknown',
+        diagnostics: [],
+        provisional: true,
+      };
+      context.pending.push({ path: realFile, kind, name: relativeName, fingerprint: fingerprint.key, provisionalId: inspected.sha256 });
+    } else {
+      try {
+        inspected = await inspectModelFile(realFile, signal);
+      } catch (error) {
+        throwIfAborted(signal);
+        if (error instanceof FileProblem) {
+          warnings.push(warning(error.code, absoluteFile, error.message));
+          continue;
+        }
+        throw error;
       }
-      throw error;
+      if (fingerprint) context.cache?.set(realFile, { fingerprint: fingerprint.key, result: inspected });
+      context.stats.hashed += 1;
     }
+    context.stats.files += 1;
+    context.onProgress?.({
+      phase: context.progressive ? 'listing' : 'hashing',
+      files: context.stats.files,
+      hashed: context.stats.hashed,
+      cached: context.stats.cached,
+      pending: context.pending.length,
+    });
 
     let record = records.get(inspected.sha256);
     if (!record) {
@@ -492,6 +544,7 @@ async function visitDirectory(kind, logicalRoot, canonicalRoot, logicalDir, real
         family: inspected.family,
         triggerWords: inspected.triggerWords,
         source: inspected.source,
+        provisional: inspected.provisional === true,
         kinds: new Map(),
       };
       records.set(inspected.sha256, record);
@@ -562,13 +615,14 @@ function finalizeModels(records, warnings) {
       tags: [],
       triggerWords: [...record.triggerWords],
       source: record.source,
+      ...(record.provisional ? {provisional: true} : {}),
     });
   }
   models.sort((left, right) => compareText(left.kind, right.kind) || compareText(left.name, right.name) || compareText(left.id, right.id));
   return models;
 }
 
-export async function scanModels(roots, { signal } = {}) {
+export async function scanModels(roots, { signal, cache, progressive = false, onProgress } = {}) {
   if (!isRecord(roots)) throw new TypeError('roots 必须是 {base: [目录], lora: [目录]}');
   if (signal !== undefined && signal !== null && (typeof signal !== 'object' || typeof signal.aborted !== 'boolean')) {
     throw new TypeError('signal 必须是 AbortSignal');
@@ -583,11 +637,76 @@ export async function scanModels(roots, { signal } = {}) {
     groups[kind] = dirs;
   }
   throwIfAborted(signal);
-  const context = { signal, records: new Map(), warnings: [] };
+  if (cache !== undefined && cache !== null && typeof cache.get !== 'function') {
+    throw new TypeError('cache 必须是 Map');
+  }
+  if (onProgress !== undefined && onProgress !== null && typeof onProgress !== 'function') {
+    throw new TypeError('onProgress 必须是函数');
+  }
+  const context = {
+    signal,
+    records: new Map(),
+    warnings: [],
+    cache: cache ?? null,
+    progressive: progressive === true,
+    pending: [],
+    stats: { files: 0, hashed: 0, cached: 0 },
+    onProgress: onProgress ?? null,
+  };
   for (const kind of ['base', 'lora']) {
     for (const root of groups[kind]) await visitRoot(kind, root, context);
   }
   const models = finalizeModels(context.records, context.warnings);
   throwIfAborted(signal);
-  return { models, warnings: context.warnings };
+  return { models, warnings: context.warnings, pending: context.pending, stats: context.stats };
+}
+
+/**
+ * 后台哈希：把渐进扫描留下的临时条目换成真实 SHA-256 指纹。
+ * 只读取待处理文件，进度通过 onProgress 实时上报。
+ */
+export async function hashPendingModels(pending, { signal, cache, onProgress } = {}) {
+  if (!Array.isArray(pending)) throw new TypeError('pending 必须是数组');
+  const records = new Map();
+  const warnings = [];
+  const byPath = new Map();
+  for (let index = 0; index < pending.length; index += 1) {
+    throwIfAborted(signal);
+    const item = pending[index];
+    if (!isRecord(item) || typeof item.path !== 'string' || typeof item.name !== 'string') continue;
+    let inspected;
+    try {
+      inspected = await inspectModelFile(item.path, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (error instanceof FileProblem) {
+        // 保留系统错误码：只有 ENOENT 代表文件真的不存在，其余多为占用/权限问题。
+        warnings.push(warning(error.code, item.path, error.message, error.osCode ? { osCode: error.osCode } : undefined));
+        continue;
+      }
+      throw error;
+    }
+    if (typeof item.fingerprint === 'string') {
+      cache?.set(item.path, { fingerprint: item.fingerprint, result: inspected });
+    }
+    let record = records.get(inspected.sha256);
+    if (!record) {
+      record = {
+        sha256: inspected.sha256,
+        family: inspected.family,
+        triggerWords: inspected.triggerWords,
+        source: inspected.source,
+        kinds: new Map(),
+      };
+      records.set(inspected.sha256, record);
+      for (const diagnostic of inspected.diagnostics) {
+        warnings.push(warning(diagnostic.code, item.path, diagnostic.message));
+      }
+    }
+    if (!record.kinds.has(item.kind)) record.kinds.set(item.kind, []);
+    record.kinds.get(item.kind).push({ name: item.name, path: item.path });
+    byPath.set(item.path, inspected.sha256);
+    onProgress?.({ phase: 'hashing', done: index + 1, total: pending.length });
+  }
+  return { models: finalizeModels(records, warnings), warnings, byPath };
 }

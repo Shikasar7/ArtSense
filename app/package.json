@@ -1,29 +1,14 @@
 {
   "name": "@local/dsh-studio",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./host.js",
     "./package.json": "./package.json",
-    "./client": "./client.js",
     "./icon": "./icon.svg"
   },
   "scripts": {
     "start": "node local.js",
-    "history:check": "node migrate.mjs --verify",
     "test": "node --test test/*.test.mjs"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-slots"
-      ]
-    }
   }
 }
-

@@ -46,7 +46,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "20",
+        "1",
         0
       ],
       "positive": [
@@ -96,58 +96,6 @@
     "class_type": "LoadImage",
     "inputs": {
       "image": "studio23-input.png"
-    }
-  },
-  "20": {
-    "class_type": "JosiaLoraStack",
-    "inputs": {
-      "model": [
-        "1",
-        0
-      ],
-      "total_switch": true,
-      "cpu_offload": false,
-      "lora_count": 10,
-      "lora_name_1": "None",
-      "lora_switch_1": false,
-      "strength_model_1": 1,
-      "strength_clip_1": 0,
-      "lora_name_2": "None",
-      "lora_switch_2": false,
-      "strength_model_2": 1,
-      "strength_clip_2": 0,
-      "lora_name_3": "None",
-      "lora_switch_3": false,
-      "strength_model_3": 1,
-      "strength_clip_3": 0,
-      "lora_name_4": "None",
-      "lora_switch_4": false,
-      "strength_model_4": 1,
-      "strength_clip_4": 0,
-      "lora_name_5": "None",
-      "lora_switch_5": false,
-      "strength_model_5": 1,
-      "strength_clip_5": 0,
-      "lora_name_6": "None",
-      "lora_switch_6": false,
-      "strength_model_6": 1,
-      "strength_clip_6": 0,
-      "lora_name_7": "None",
-      "lora_switch_7": false,
-      "strength_model_7": 1,
-      "strength_clip_7": 0,
-      "lora_name_8": "None",
-      "lora_switch_8": false,
-      "strength_model_8": 1,
-      "strength_clip_8": 0,
-      "lora_name_9": "None",
-      "lora_switch_9": false,
-      "strength_model_9": 1,
-      "strength_clip_9": 0,
-      "lora_name_10": "None",
-      "lora_switch_10": false,
-      "strength_model_10": 1,
-      "strength_clip_10": 0
     }
   }
 }

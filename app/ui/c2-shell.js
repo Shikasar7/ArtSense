@@ -2,6 +2,9 @@
   "use strict";
 
   var LOCAL_EDIT_FAMILIES = ["qwen", "fibo2", "moss", "krea2"];
+  // 局部编辑系列默认「自动」：值为空串 = 不传 family，由后端按
+  // qwen → fibo2 → krea2 → moss 的优先级选择，而不是网页写死 qwen。
+  var LOCAL_EDIT_FAMILY_AUTO = "";
 
   var state = {
     bound: false,
@@ -25,7 +28,7 @@
       open: false,
       mode: "online",
       onlineConsent: false,
-      family: "qwen",
+      family: LOCAL_EDIT_FAMILY_AUTO,
       polarity: "white_edit",
       mask: null,
       uploading: false,
@@ -200,8 +203,31 @@
     }).filter(Boolean);
   }
 
+  // 真实成品：有真实图片地址/图片编号，且不是失败或待核对卡片。
+  // 失败卡、待核对卡、无图占位都不参与 v1/v2/v3 编号。
+  function hasRealImage(item) {
+    if (!item || item.failed === true) return false;
+    if (String(item.src || "").trim()) return true;
+    return Boolean(String(item.imageId || "").trim());
+  }
+
+  function isUncertainItem(item) {
+    return Boolean(item && (item.uncertain === true || (item.failure && item.failure.uncertain === true)));
+  }
+
   function versionNumber(items, index) {
-    return index >= 0 ? items.length - index : 0;
+    // 版本号只统计真正出图的记录：失败/待核对任务不占用 v1/v2/v3，
+    // 从而不会出现"v3 是失败占位、v4 才是第三张图"的错位。
+    if (index < 0) return 0;
+    var counted = 0;
+    for (var cursor = index; cursor < items.length; cursor += 1) {
+      if (hasRealImage(items[cursor])) counted += 1;
+    }
+    return counted;
+  }
+
+  function finishedCount(items) {
+    return (Array.isArray(items) ? items : []).filter(hasRealImage).length;
   }
 
   function comparisonItem(items, index, active) {
@@ -397,10 +423,20 @@
     if (!toolbar) return;
     var source = activeSource(active);
     var previousSource = previous ? activeSource(previous) : "";
-    var title = (active && active.title) || (source ? "当前画面" : "等待第一张画面");
-    var sub = active
-      ? "v" + version + " · " + (pending ? "待选作品" : "Studio 输出")
-      : "输入需求后直接生成";
+    var failedActive = Boolean(active && active.failed === true);
+    var uncertainActive = Boolean(active && isUncertainItem(active));
+    var title = (failedActive && "生成失败")
+      || (uncertainActive && "待核对")
+      || (active && active.title)
+      || (source ? "当前画面" : "等待第一张画面");
+    // 失败/待核对卡片用文字标题，绝不显示 v0。
+    var sub = failedActive
+      ? "失败 · 未出图，可按处理办法重试"
+      : uncertainActive
+        ? "待核对 · 请勿重复提交"
+        : active
+          ? (hasRealImage(active) ? "v" + version : "暂无成图") + " · " + (pending ? "待选作品" : "Studio 输出")
+          : "输入需求后直接生成";
     var canCompare = Boolean(source && previousSource);
     var compareHtml = canCompare
       ? '<div class="c-compare-switch" role="group" aria-label="对比视图">'
@@ -442,18 +478,63 @@
     var previousSource = previous ? activeSource(previous) : "";
     var comparing = state.compare !== "single" && Boolean(source && previousSource);
 
+    // 无图任务按状态直出画布：失败给「原因 + 处理办法」；中断的「待核对」任务
+    // 只给核对入口，绝不引导重跑（后端已写「勿重复提交」）。
+    if (active && !source && (active.failed === true || isUncertainItem(active))) {
+      var failure = active.failure && typeof active.failure === "object" ? active.failure : {};
+      var reviewing = active.failed !== true && isUncertainItem(active);
+      if (reviewing) {
+        body.innerHTML = '<div class="c-viewer-failure is-review" role="status" data-viewer-review>'
+          + '<span class="c-viewer-failure-icon"><i data-lucide="shield-question" aria-hidden="true"></i></span>'
+          + "<strong>" + esc(failure.title || "待核对") + "</strong>"
+          + '<p class="c-viewer-failure-reason"><span>原因</span>' + esc(failure.reason || "任务在提交或等待结果时中断，服务端尚未确认最终产物。") + "</p>"
+          + '<p class="c-viewer-failure-advice"><span>下一步</span>' + esc(failure.advice || "请先核对任务，让服务端确认队列结果；确认前不要重复提交，以免出现重复作品。") + "</p>"
+          + '<div class="c-viewer-empty-actions">'
+          + '<button class="c-small-btn is-primary" type="button" data-action="reconcile-job">'
+          + '<i data-lucide="search-check" aria-hidden="true"></i><span>核对任务</span></button>'
+          + '<button class="c-small-btn" type="button" data-action="focus-prompt">'
+          + '<i data-lucide="pen-line" aria-hidden="true"></i><span>回到需求</span></button>'
+          + '<button class="c-small-btn" type="button" data-action="gallery">'
+          + '<i data-lucide="layout-grid" aria-hidden="true"></i><span>打开作品库</span></button>'
+          + "</div></div>";
+        return;
+      }
+      body.innerHTML = '<div class="c-viewer-failure" role="alert" data-viewer-failure>'
+        + '<span class="c-viewer-failure-icon"><i data-lucide="triangle-alert" aria-hidden="true"></i></span>'
+        + "<strong>" + esc(failure.title || "生成失败") + "</strong>"
+        + '<p class="c-viewer-failure-reason"><span>原因</span>' + esc(failure.reason || "本次任务没有完成，具体原因未记录。") + "</p>"
+        + '<p class="c-viewer-failure-advice"><span>处理办法</span>' + esc(failure.advice || "请检查服务状态后重试。") + "</p>"
+        + '<div class="c-viewer-empty-actions">'
+        + '<button class="c-small-btn" type="button" data-action="retry-failed">'
+        + '<i data-lucide="rotate-ccw" aria-hidden="true"></i><span>用相同需求重试</span></button>'
+        + '<button class="c-small-btn" type="button" data-action="focus-prompt">'
+        + '<i data-lucide="pen-line" aria-hidden="true"></i><span>回到需求</span></button>'
+        + '<button class="c-small-btn" type="button" data-action="gallery">'
+        + '<i data-lucide="layout-grid" aria-hidden="true"></i><span>打开作品库</span></button>'
+        + "</div></div>";
+      return;
+    }
+
     if (!source) {
       var hasRecord = Boolean(active);
       var unsafe = hasRecord && active.src && !safeSrc(active.src);
       var emptyTitle = !items.length ? "还没有作品" : (unsafe ? "图片地址未通过同源校验" : "当前作品暂无可用图片");
+      var noModels = !(Array.isArray(S().models) && S().models.some(function (model) {
+        return model && model.kind === "base" && model.available !== false;
+      }));
+      var presetCount = Array.isArray(S().entries) ? S().entries.length : 0;
       var emptyCopy = !items.length
-        ? "输入一句需求开始真实生成，或从作品库选择历史作品继续创作。"
-        : (unsafe ? "外部或不受信任的图片地址已阻止加载。" : "该记录可能仍在处理，或图片暂不可用；可重试或前往作品库查看。");
+        ? (noModels
+          ? "还没有扫到模型：到资源库添加模型目录并扫描，工作台已内置 " + presetCount + " 个预置工作流。"
+          : "输入一句需求开始真实生成，或从作品库选择历史作品继续创作。")
+        : (unsafe ? "外部图片地址已阻止加载。" : "这张记录没有可显示的图片；如果是刚提交的任务，生成完成后会自动出现。");
       body.innerHTML = '<div class="c-viewer-empty">'
         + '<span class="c-viewer-empty-icon"><i data-lucide="' + (hasRecord ? "image-off" : "sparkles") + '" aria-hidden="true"></i></span>'
         + "<strong>" + esc(emptyTitle) + "</strong>"
         + "<p>" + esc(emptyCopy) + "</p>"
         + '<div class="c-viewer-empty-actions">'
+        + (noModels && !items.length ? '<button class="c-small-btn" type="button" data-action="open-resources">'
+          + '<i data-lucide="scan" aria-hidden="true"></i><span>去资源库扫描模型</span></button>' : "")
         + '<button class="c-small-btn" type="button" data-action="focus-prompt">'
         + '<i data-lucide="pen-line" aria-hidden="true"></i><span>回到需求</span></button>'
         + (items.length ? '<button class="c-small-btn" type="button" data-action="gallery">'
@@ -505,6 +586,11 @@
       + esc(meta) + "</span>"
       + (comparing
         ? '<span class="c-meta-chip is-compare"><i data-lucide="columns-2" aria-hidden="true"></i>拖动对比修改前后</span>'
+        : "")
+      // 已出图但任务被标记「待核对」时，仍然只给核对入口，不给重跑入口。
+      + (active && isUncertainItem(active) && activeSource(active)
+        ? '<button class="c-meta-chip is-review" type="button" data-action="reconcile-job">'
+          + '<i data-lucide="shield-question" aria-hidden="true"></i>任务待核对，先核对结果</button>'
         : "");
   }
 
@@ -549,7 +635,9 @@
         open: false,
         mode: "online",
         onlineConsent: false,
-        family: "qwen",
+        // 异常兜底重建同样走「自动」：空串表示不传 family，由后端按
+        // qwen → fibo2 → krea2 → moss 的顺序选择，不能写死某个系列。
+        family: LOCAL_EDIT_FAMILY_AUTO,
         polarity: "white_edit",
         mask: null,
         uploading: false,
@@ -566,7 +654,9 @@
     }
     if (storedConsent) state.localEdit.onlineConsent = true;
     else if (state.localEdit.onlineConsent !== true) state.localEdit.onlineConsent = false;
-    if (!LOCAL_EDIT_FAMILIES.includes(state.localEdit.family)) state.localEdit.family = "qwen";
+    if (state.localEdit.family && !LOCAL_EDIT_FAMILIES.includes(state.localEdit.family)) {
+      state.localEdit.family = LOCAL_EDIT_FAMILY_AUTO;
+    }
     if (!["white_edit", "black_edit"].includes(state.localEdit.polarity)) {
       state.localEdit.polarity = "white_edit";
     }
@@ -703,14 +793,18 @@
     var mode = effectiveLocalMode(local);
     var online = mode === "online";
     var repaint = local.family === "moss" || local.family === "krea2";
-    var familyLabel = local.family === "krea2" ? "Krea2" : local.family === "moss" ? "MOSS" : local.family === "fibo2" ? "FIBO2" : "Qwen";
+    var familyLabel = local.family === "krea2" ? "Krea2"
+      : local.family === "moss" ? "MOSS"
+        : local.family === "fibo2" ? "FIBO2"
+          : local.family === "qwen" ? "Qwen"
+            : "自动（Qwen → FIBO2 → Krea2 → MOSS）";
     if (!active) return "先选择一张 Studio 成图。";
     if (!localParentId(active)) return "当前作品缺少有效编号，不能作为局部编辑原图。";
     var original = originalDimensions(active);
     var familyNote = repaint
       ? familyLabel + " 为局部重绘，将使用原图"
         + (original ? " " + original.width + "×" + original.height : "") + " 尺寸。"
-      : "";
+      : (local.family ? "" : familyLabel + "：由后端按本机可用模型挑选，失败会自动换下一个系列。");
     if (online && !local.onlineConsent) {
       return familyNote + "首次线上识别需征得同意：会把当前图缩略图和修改要求发送给 DSH 已配置的视觉模型，用于识别修改轮廓并交给 Studio 直接生成遮罩；不同意不会调用或生成。";
     }
@@ -729,8 +823,8 @@
         + " 尺寸不一致，请选择同尺寸二值 PNG。";
     }
     return familyNote + (local.mode === "online" ? "已有手动遮罩优先，不会被线上识别替换。" : "") + (repaint
-      ? "已选择遮罩，提交后由计划预检核对局部重绘能力与原图尺寸。"
-      : "已选择遮罩，提交后由计划预检核对尺寸、二值化与像素合成节点。");
+      ? "已选择遮罩，提交后由计划检查核对局部重绘能力与原图尺寸。"
+      : "已选择遮罩，提交后由计划检查核对尺寸、二值化与像素合成节点。");
   }
 
   function localEditBlocker(active, text) {
@@ -788,7 +882,7 @@
       return {
         code: "mask_untrusted",
         field: "mask",
-        message: "遮罩来源未登记或编号无效，请重新选择本机 PNG 或受信参考素材。"
+        message: "遮罩来源未登记或编号无效，请重新选择本机 PNG 或本机参考素材。"
       };
     }
     var mismatch = maskMismatch(active, local.mask);
@@ -824,7 +918,7 @@
     var uploading = Boolean(local.uploading);
     var blockers = Array.isArray(local.blockers) ? local.blockers : [];
     var maskText = mask
-      ? maskSourceLabel(mask) + " · " + (dims ? dims.width + "×" + dims.height : "尺寸待预检")
+      ? maskSourceLabel(mask) + " · " + (dims ? dims.width + "×" + dims.height : "尺寸待检查")
       : onlineMode
         ? "线上识别（未选择手动遮罩）"
         : "尚未选择遮罩";
@@ -866,6 +960,8 @@
       + '<div class="c2-local-row">'
       + '<span class="c2-local-label">编辑系列</span>'
       + '<div class="c2-local-segment c2-local-family-segment" role="group" aria-label="局部编辑系列">'
+      + '<button type="button" data-action="set-local-family" data-value="auto" aria-pressed="'
+      + (local.family ? "false" : "true") + '" title="不指定系列，由服务端按本机可用模型挑选">自动 <small>默认</small></button>'
       + '<button type="button" data-action="set-local-family" data-value="qwen" aria-pressed="'
       + (local.family === "qwen" ? "true" : "false") + '">Qwen <small>首选</small></button>'
       + '<button type="button" data-action="set-local-family" data-value="fibo2" aria-pressed="'
@@ -997,7 +1093,7 @@
   function useReferenceMask() {
     var reference = currentReferenceCandidate();
     if (!reference) {
-      toast("当前没有可用的受信参考素材，请选择本机 PNG 或先添加参考素材");
+      toast("当前没有可用的本机参考素材，请选择本机 PNG 或先添加参考素材");
       return false;
     }
     var local = localEditState();
@@ -1027,8 +1123,13 @@
     var fav = Boolean(active && active.fav);
     var title = (active && active.title) || "尚无当前作品";
     var disabled = hasActive ? "" : " disabled";
+    // 待核对任务：后端已写「勿重复提交」，有图也一样。迭代/复刻都是重新提交，
+    // 必须和「重试」一样被拦下，只保留核对入口。
+    var uncertain = Boolean(active && isUncertainItem(active));
+    var rerunDisabled = hasActive && !uncertain ? "" : " disabled";
+    var rerunTitle = uncertain ? ' title="任务待核对，请先点「核对任务」，确认前不要重复提交"' : "";
     var draft = state.iterationDraft || "";
-    var submitDisabled = state.generating || !hasActive || !draft.trim() ? " disabled" : "";
+    var submitDisabled = state.generating || !hasActive || uncertain || !draft.trim() ? " disabled" : "";
     if (panel.classList && typeof panel.classList.toggle === "function") {
       panel.classList.toggle("has-local-edit", localOpen);
     }
@@ -1036,13 +1137,16 @@
       + '<div class="c2-iter-heading">'
       + '<strong>继续修改当前作品</strong>'
       + '<span title="' + esc(title) + '">' + esc(title) + "</span></div>"
-      + '<span class="c2-iter-bind"><i data-lucide="link-2" aria-hidden="true"></i>已绑定所选作品</span>'
+      + (uncertain
+        ? '<button class="c2-iter-bind is-review" type="button" data-action="reconcile-job">'
+          + '<i data-lucide="shield-question" aria-hidden="true"></i>任务待核对，先核对再继续</button>'
+        : '<span class="c2-iter-bind"><i data-lucide="link-2" aria-hidden="true"></i>已绑定所选作品</span>')
       + "</div>"
       + '<div class="c2-iter-compose">'
       + '<textarea class="c2-iter-input" id="iterationInput" rows="1" maxlength="160" '
       + 'placeholder="说说怎么改，例如更冷一些" title="同种子重新生成也可能改变构图细节" aria-label="修改当前作品的指令"'
       + (hasActive ? "" : " disabled") + ">" + esc(draft) + "</textarea>"
-      + '<button class="c2-iter-submit" type="button" data-action="iterate"' + submitDisabled + ">"
+      + '<button class="c2-iter-submit" type="button" data-action="iterate"' + submitDisabled + rerunTitle + ">"
       + '<i data-lucide="arrow-up" aria-hidden="true"></i><span>生成新版</span></button>'
       + "</div>"
       + '<div class="c2-iter-options">'
@@ -1059,7 +1163,7 @@
       + "</div>"
       + renderLocalEdit(active)
       + '<div class="c2-iter-actions" role="group" aria-label="当前作品操作">'
-      + '<button type="button" data-action="retry"' + disabled + '><i data-lucide="refresh-cw" aria-hidden="true"></i><span>复刻</span></button>'
+      + '<button type="button" data-action="retry"' + rerunDisabled + rerunTitle + '><i data-lucide="refresh-cw" aria-hidden="true"></i><span>复刻</span></button>'
       + '<button class="c2-upscale-trigger" type="button" data-action="upscale"' + (hasActive && source ? "" : " disabled") + '><i data-lucide="image-upscale" aria-hidden="true"></i><span>超分</span></button>'
       + '<button type="button" id="compareLatestBtn" data-action="compare-latest"'
       + (canCompare ? "" : " disabled") + ' aria-pressed="' + (comparing && canCompare ? "true" : "false") + '">'
@@ -1084,6 +1188,12 @@
 
   function thumbImage(item) {
     var source = safeSrc(item && item.src);
+    if (!source && item && item.failed === true) {
+      return '<span class="c-thumb-unavailable is-failed">生成失败</span>';
+    }
+    if (!source && isUncertainItem(item)) {
+      return '<span class="c-thumb-unavailable is-review">待核对</span>';
+    }
     return source
       ? '<img src="' + esc(source) + '" alt="" draggable="false">'
       : '<span class="c-thumb-unavailable">图片不可用</span>';
@@ -1134,13 +1244,20 @@
         : item.pending
           ? '<span class="c-thumb-state is-pending" aria-hidden="true"><i data-lucide="circle-dot"></i></span>'
           : "";
-      var tag = "v" + version;
-      if (item.pending) tag += " · 待选";
+      // 失败/待核对任务不占版本号：缩略图直接写状态，不显示 v0。
+      var tag;
+      if (item.failed === true) tag = "失败";
+      else if (!hasRealImage(item) && isUncertainItem(item)) tag = "待核对";
+      else if (hasRealImage(item)) tag = "v" + versionNumber(items, itemIndex);
+      else tag = "无图";
+      if (item.failed === true || (!hasRealImage(item) && isUncertainItem(item))) {
+        // 状态标签保持原样，不叠加待选/推荐。
+      } else if (item.pending) tag += " · 待选";
       else if (item.review === "推荐") tag += " · 推荐";
       else if (item.review === "备选") tag += " · 备选";
       else if (item.fav) tag += " · 收藏";
       return '<button class="c-thumb-card' + (active ? " is-active" : "") + '" type="button" role="listitem" '
-        + 'data-thumb-id="' + esc(item.id) + '" aria-label="查看 v' + version + " " + esc(item.title || "历史版本") + '"'
+        + 'data-thumb-id="' + esc(item.id) + '" aria-label="查看 ' + esc(tag) + " " + esc(item.title || "历史版本") + '"'
         + (active ? ' aria-current="true"' : "") + ">"
         + thumbImage(item)
         + stateIcon
@@ -1209,10 +1326,14 @@
     var hint = document.getElementById("historyHint");
     if (hint) {
       var altCount = alternativeItems().length;
+      var finished = finishedCount(items);
+      var failedCount = items.filter(function (item) { return item && item.failed === true; }).length;
       hint.textContent = state.showAlternatives && altCount
         ? "点选备选即可采用"
-        : items.length
-          ? "共 " + items.length + " 个版本" + (active ? " · 当前 v" + version : "")
+        : (finished || failedCount)
+          ? "共 " + finished + " 个成品"
+            + (failedCount ? " · 失败 " + failedCount + " 项" : "")
+            + (active && hasRealImage(active) ? " · 当前 v" + version : "")
           : "生成后保留每个历史版本";
     }
 
@@ -1347,11 +1468,14 @@
   }
 
   function openPanel(key) {
+    var options = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object"
+      ? arguments[1]
+      : undefined;
     var result;
     if (window.B && typeof window.B.open === "function") {
-      result = window.B.open(key);
+      result = options ? window.B.open(key, options) : window.B.open(key);
     } else if (window.P && typeof window.P.open === "function") {
-      result = window.P.open(key);
+      result = options ? window.P.open(key, options) : window.P.open(key);
     } else if (key === "lab" && window.Lab && typeof window.Lab.open === "function") {
       result = window.Lab.open();
     } else {
@@ -1828,6 +1952,11 @@
       toast("先生成或选择一张作品");
       return false;
     }
+    // 待核对任务一律不许再提交：迭代、局部重绘与自动多轮全部走这里。
+    if (isUncertainItem(active)) {
+      toast("这条任务正在等待核对，请先点「核对任务」，不要重复提交");
+      return false;
+    }
     if (!text) {
       toast("先补一句想改的地方");
       if (input) input.focus();
@@ -1918,6 +2047,11 @@
       toast("先生成或选择一张作品");
       return false;
     }
+    // 待核对（uncertain）：后端没有确认这次任务的产物，复刻会重复提交同一张。
+    if (isUncertainItem(active)) {
+      toast("这条任务正在等待核对，请先点「核对任务」，不要重复提交");
+      return false;
+    }
     if(active.renderRecord && active.renderRecord.prompt){
       S().c2Parent=active.id;
       S().c2Revision={mode:"replay",parentImageId:active.imageId||active.id};
@@ -1925,6 +2059,76 @@
     }
     toast("未记录完整参数，无法精确复刻");
     return false;
+  }
+
+  /**
+   * 失败任务重试：按「这条记录的原始需求」原样重新提交一次。
+   * 关键点：
+   * 1) 无条件把 original 填回输入框（不再只在输入框为空时才填，避免重试的是草稿）；
+   * 2) 清掉 c2Parent / c2Revision / c2LocalEdit 与遮罩来源状态，避免被当成续改/局部重绘；
+   * 3) 最后才提交。
+   */
+  async function retryFailed() {
+    if (state.generating) return false;
+    var active = activeItem();
+    if (!active) {
+      toast("先选择一条失败记录");
+      return false;
+    }
+    if (isUncertainItem(active)) {
+      toast("这条任务正在等待核对，请先点「核对任务」，不要重复提交");
+      return false;
+    }
+    var prompt = itemOriginal(active) || String(active.effective || "");
+    if (!String(prompt || "").trim()) {
+      toast("这条失败记录没有留下原始需求，请回到需求重新填写");
+      focusPrompt();
+      return false;
+    }
+    var studio = S();
+    studio.prompt = prompt;
+    delete studio.c2Parent;
+    delete studio.c2Revision;
+    delete studio.c2LocalEdit;
+    var local = localEditState();
+    local.mask = null;
+    local.mode = "online";
+    local.family = "";
+    local.uploading = false;
+    local.blockers = [];
+    clearLocalMaskTransfer();
+    try { if (typeof U().sync === "function") U().sync(); } catch (error) { /* 需求已恢复，同步失败也继续提交 */ }
+    renderAll();
+    focusPrompt();
+    return runGenerate();
+  }
+
+  /** 「待核对」任务的唯一动作：调用后端 reconcile 确认队列结果，不重新提交。 */
+  async function reconcileActive() {
+    if (state.generating) return false;
+    var active = activeItem();
+    if (!active) {
+      toast("先选择一条待核对记录");
+      return false;
+    }
+    var jobId = String(active.jobId || "").trim();
+    if (!jobId) {
+      toast("这条记录缺少任务编号，无法核对；请到作品库查看结果");
+      return false;
+    }
+    var reconcile = typeof U().reconcileJob === "function" ? U().reconcileJob : null;
+    if (!reconcile) {
+      toast("核对接口尚未就绪，请刷新页面后重试");
+      return false;
+    }
+    try {
+      var reply = await reconcile(jobId);
+      renderAll();
+      return reply;
+    } catch (error) {
+      toast(error && error.message ? error.message : "核对任务失败");
+      return false;
+    }
   }
 
   function openReference() {
@@ -1998,7 +2202,9 @@
     }
     if (action === "set-local-family") {
       var nextFamily = String(value || "").trim().toLowerCase();
-      if (!LOCAL_EDIT_FAMILIES.includes(nextFamily)) return;
+      // 「自动」= 清空系列，不传 family；其余必须是四个受支持系列之一。
+      if (nextFamily === "auto" || nextFamily === "自动") nextFamily = LOCAL_EDIT_FAMILY_AUTO;
+      else if (!LOCAL_EDIT_FAMILIES.includes(nextFamily)) return;
       var localFamily = localEditState();
       localFamily.family = nextFamily;
       localFamily.blockers = [];
@@ -2039,6 +2245,11 @@
       openPanel(action);
       return;
     }
+    if (action === "open-resources") {
+      // 与控制台空状态里的同名按钮保持同一个落点：设置的「模型目录」面板。
+      openPanel("settings", { focus: "model-dirs" });
+      return;
+    }
     if (action === "zoom") {
       zoomCurrent();
       return;
@@ -2059,6 +2270,13 @@
     }
     if (action === "retry") {
       return retrySelected();
+    }
+    // 失败卡片上的重试：没有图片可复刻，改用同一份需求重新提交。
+    if (action === "retry-failed") {
+      return retryFailed();
+    }
+    if (action === "reconcile-job") {
+      return reconcileActive();
     }
     if (action === "reuse-config") {
       closeMoreMenu();
@@ -2376,6 +2594,40 @@
         moreOpen: state.moreOpen,
         localEdit: clone(localEditState())
       };
+    },
+    // 仅供测试读取内部真实实现（渲染、失败/待核对状态机、重试），不用替身。
+    __test: {
+      versionNumber: versionNumber,
+      hasRealImage: hasRealImage,
+      isUncertainItem: isUncertainItem,
+      finishedCount: finishedCount,
+      thumbImage: thumbImage,
+      renderViewerBody: function () { return renderViewerBody.apply(null, arguments); },
+      renderThumbRail: function () { return renderThumbRail.apply(null, arguments); },
+      renderIteration: function () { return renderIteration.apply(null, arguments); },
+      renderToolbar: function (active, version, pending, previous) {
+        return renderToolbar(active, version, pending, previous);
+      },
+      renderViewerFoot: function (active, previous) { return renderViewerFoot(active, previous); },
+      retryFailed: retryFailed,
+      reconcileActive: reconcileActive,
+      activeItem: activeItem,
+      visibleItems: visibleItems,
+      localEditState: localEditState,
+      handleAction: handleAction,
+      renderLocalEdit: function (active) { return renderLocalEdit(active); },
+      setLocalEdit: function (patch) {
+        var local = localEditState();
+        Object.keys(patch || {}).forEach(function (key) { local[key] = patch[key]; });
+        return local;
+      },
+      setState: function (patch) {
+        Object.keys(patch || {}).forEach(function (key) { state[key] = patch[key]; });
+        return state;
+      },
+      markup: {
+        families: function () { return LOCAL_EDIT_FAMILIES.slice(); }
+      }
     }
   };
 })();

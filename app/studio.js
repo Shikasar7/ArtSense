@@ -4,10 +4,11 @@ import {dailyPlan} from './lib/v1-daily.mjs'
 import {displayModels,projectStudy} from './lib/p7-context.mjs'
 import {openMemory,projectName,fingerprint} from './lib/memory.mjs'
 import {findRequest,recoverJobs,reconcileJob} from './lib/recovery.mjs'
-import {localService,resolveComfyUrl} from './service.js'
+import {localService,resolveComfyUrl,ensureDataDir,createOnboardingTools} from './service.js'
 import {helpers} from './assist.js'
 import {sample} from './progress.js'
 import {describe,configure,checkLoras} from './loras.js'
+import {adaptWorkflow, describeMissingFiles, dropMissingAccelerators} from './lib/b2-lora-adapt.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -58,6 +59,16 @@ import {
  validStoredFamilyTrace,
 } from './lib/family-plan.mjs'
 import {chooseFamilyPlan} from './lib/family-experience.mjs'
+import {
+ normalizeAccelIntent,
+ normalizeSpeed,
+ adjustStepsForSpeed,
+ templateAcceleration,
+ graphAcceleration,
+ defaultEditFamily,
+ planFingerprint,
+ describePlanning,
+} from './lib/b3-plan.mjs'
 import {classifyEditIntent,composeLocalEditConsistency} from './lib/local-edit-consistency.mjs'
 import {
  isVerifiedDailySelection,
@@ -140,6 +151,44 @@ const MODEL_CLASSES=new Set(['CheckpointLoaderSimple','UNETLoader','LoraLoader',
 const EVIDENCE_KEYS=new Set(['baseId','loraId','verdict','weight','note','verified'])
 function normalizeSelection(selection){
  return {baseId:selection.baseId,loras:selection.loras.map(({id,strength})=>({id,strength:strength===0?0:strength}))}
+}
+// 负面提示词只去掉首尾空白：计划里必须永远存一份（空串也存）。网页与 MCP 提交
+// 生成时只发 {session, planId}，计划不存就等于把负面词静默丢掉。
+function normalizeNegative(value){
+ if(value===undefined||value===null)return ''
+ if(typeof value!=='string')throw Error('负面提示词必须是字符串')
+ if(value.includes('\0'))throw Error('提示词包含无效字符')
+ const text=value.trim()
+ if(text.length>16000)throw Error('请填写提示词，合计不超过 16000 字')
+ return text
+}
+// 手动 LoRA 行（文件名 + 权重）规范化：权重必须落在原生链可执行的范围内，
+// 启用标记与 'None' 占位行按原意保留（旧式 JosiaLoraStack 按行序对齐槽位）。
+// 规范化后的行会随计划一起保存，planId 提交时再原样恢复，避免手动参数在
+// 规划→提交链路丢失。
+function normalizeManualLoras(value){
+ if(value===undefined)return undefined
+ if(!Array.isArray(value))throw Error('手动 LoRA 参数必须是数组')
+ if(value.length>10)throw Error('手动 LoRA 参数最多 10 条')
+ const rows=[]
+ for(const item of value){
+  if(!record(item))throw Error('手动 LoRA 参数格式无效')
+  const name=typeof item.name==='string'?item.name.trim():''
+  if(!name)continue
+  if(name.includes('\0')||/^[\\/]/.test(name)||/^[a-z]:[\\/]/i.test(name)
+   ||name.replaceAll('\\','/').split('/').some(part=>part==='..'))throw Error('LoRA 文件名无效')
+  const raw=item.strength===undefined?item.weight:item.strength
+  const strength=Number(raw===undefined?1:raw)
+  if(!Number.isFinite(strength)||strength<-20||strength>20)throw Error('LoRA 权重必须在 -20 到 20 之间')
+  // 保留调用方的启用标记与 'None' 占位行：旧式 JosiaLoraStack 槽位按行序对齐，
+  // 丢掉占位行会让槽位数与请求行数不一致而报「槽位已变化」。
+  rows.push({
+   name,
+   strength:strength===0?0:Number(strength.toFixed(6)),
+   enabled:item.enabled!==false&&!/^none$/i.test(name),
+  })
+ }
+ return rows
 }
 // Compare values including property presence and undefined, so a non-conforming
 // service cannot add fields that JSON.stringify would simply omit.
@@ -346,13 +395,17 @@ function normalizeRequest(input){
   else normalized.category=normalizeCategory(input.category)
  }
  if(Object.hasOwn(input,'family')){
-  if(input.family===undefined)delete normalized.family
+  // 空串/空白与缺省同义（网页「自动」选项发的是 ''）：不能当成非法系列。
+  if(input.family===undefined||(typeof input.family==='string'&&!input.family.trim()))delete normalized.family
   else normalized.family=normalizeFamily(input.family)
  }
  if(Object.hasOwn(input,'editSource')){
   if(input.editSource===undefined)delete normalized.editSource
   else normalized.editSource=normalizeEditSource(input.editSource)
  }
+ // 手动 LoRA 在进入规划前统一规范化：直接提交（不带 planId）与按计划恢复
+ // 必须拿到同一份行数据，否则原生链校验会因为缺 enabled 而拒绝。
+ if(Object.hasOwn(input,'loras')&&input.loras!==undefined)normalized.loras=normalizeManualLoras(input.loras)
  familyPolicy(normalized.family,normalized.editSource)
  return normalized
 }
@@ -436,9 +489,12 @@ function boundLoras(workflow){
  })))
 }
 export function studio({
- root=fileURLToPath(new URL('./local-data/',import.meta.url)),
+ root=ensureDataDir(),
  workflows=path.join(root,'workflows'),
- skills=path.join(os.homedir(),'.dsh','skills'),atlas='E:/female-appearance-atlas',bank='E:/prompt-workbench-1.5.3',
+ skills=path.join(os.homedir(),'.dsh','skills'),
+ // 可选的本地素材库（图鉴索引 / 提示词库）。未配置环境变量时素材源静默关闭，不做任何磁盘探测。
+ atlas=(process.env.ARTSENSE_ATLAS_DIR||'').trim(),
+ bank=(process.env.ARTSENSE_PROMPT_BANK_DIR||'').trim(),
  client=new ComfyClient({baseUrl:resolveComfyUrl()}),
  service=client instanceof ComfyClient?localService:null,
  models,vision,visionOptions,researchOptions,discoveryOptions,iterationOptions,dshVision,
@@ -469,6 +525,8 @@ export function studio({
   const installFamilyGraphsFn=allowInjected(familyGraphsAdapter,familyGraphsModule,'installFamilyGraphs')
   const withFamilySourceFn=allowInjected(familyGraphsAdapter,familyGraphsModule,'withFamilySource')
   const uploadFamilySourceFn=allowInjected(familySourceAdapter,null,'uploadFamilySource')??uploadFamilySource
+  // Batch 2: architecture-adaptive model binding + native LoraLoader chaining.
+  const adaptWorkflowFn=adaptWorkflow
  const buildAutoMaskFn=typeof autoMaskAdapter==='function'?autoMaskAdapter
   :typeof autoMaskAdapter?.buildAutoMask==='function'?autoMaskAdapter.buildAutoMask
   :typeof autoMaskModule?.buildAutoMask==='function'?autoMaskModule.buildAutoMask:null
@@ -487,15 +545,16 @@ export function studio({
  recoverJobs(jobs,save)
  // An injected in-memory service is useful for tests and hosts that own their archive.
  // Otherwise roots only come from the explicit local model-roots.json; missing means off.
- const modelConfig=models===undefined?modelRoots(root):null
- const configuredModels=modelConfig&&modelConfig.base.length&&modelConfig.lora.length?modelConfig:null
+ let modelConfig=models===undefined?modelRoots(root):null
+ // 只配底模目录或只配 LoRA 目录都是有效配置；只有"完全没有任何目录"才关闭模型服务。
+ let configuredModels=modelConfig&&(modelConfig.base?.length||modelConfig.lora?.length)?modelConfig:null
  let modelService=models||null
  let modelsClosed=false
  let gallery=null
  let galleryApi=null
  let galleryClosed=false
  let galleryUnavailable=false
- const diskModelRoots=models===undefined&&configuredModels?configuredModels:null
+ let diskModelRoots=models===undefined&&configuredModels?configuredModels:null
  const modelActive=()=>!!modelService||!!configuredModels
  let familyInstallError=null
  if(fs.existsSync(path.join(root,'family23-enabled'))&&installFamilyGraphsFn){
@@ -645,7 +704,39 @@ export function studio({
    ||!Array.isArray(result.models)||!Array.isArray(result.warnings)
    ||!result.warnings.every(warning=>typeof warning==='string')
    ||!modelPathsFree(result))throw Error('模型服务返回了无效的扫描结果')
-  return {models:publicModels(result.models),warnings:[...result.warnings]}
+  // 渐进扫描：扫描接口先返回"已入库"的模型（可能带 provisional 标记），
+  // 后台继续算 SHA-256；前端可用 scan 进度与 provisional 条目展示实时进度。
+  const scan=record(result.scan)?{
+   scanning:result.scan.scanning===true,phase:String(result.scan.phase||'idle'),
+   files:Number(result.scan.files)||0,hashed:Number(result.scan.hashed)||0,cached:Number(result.scan.cached)||0,
+   total:Number(result.scan.total)||0,done:Number(result.scan.done)||0,percent:Number(result.scan.percent)||0,
+  }:null
+  return {models:publicModels(result.models),warnings:[...result.warnings],...(scan?{scan}:{}),scanning:scan?.scanning===true}
+ }
+ function modelScanState(){
+  if(!modelService&&!configuredModels)return null
+  try{
+   const state=ensureModels().scanState?.()
+   return record(state)?state:null
+  }catch{return null}
+ }
+ // 目录配置变更后重读 model-roots.json：丢弃旧模型服务缓存，下一次访问按新目录重建，
+ // 无需重启工作台；注入的模型服务由宿主管理，保持不动。
+ function reloadModelRoots(){
+  if(models!==undefined)return
+  try{modelService?.close?.()}catch{}
+  modelService=null
+  try{modelConfig=modelRoots(root)}catch{modelConfig=null}
+  // 与启动时同一条口径：只配一类目录也算已配置（B-04.3）。
+  configuredModels=modelConfig&&(modelConfig.base?.length||modelConfig.lora?.length)?modelConfig:null
+  diskModelRoots=configuredModels
+  verifiedFiles.clear()
+ }
+ // 作品目录变更后释放旧画廊实例，下一次访问按新配置重建。
+ function resetGalleryRuntime(){
+  try{gallery?.close?.()}catch{}
+  gallery=null
+  galleryUnavailable=false
  }
   let upEngine,upLoading
   let v2Runtime
@@ -873,6 +964,7 @@ export function studio({
    templates,models,input,prompt:input.prompt||'',evidence,jobs,galleryRows,
    explicitEvidence:Array.isArray(input.evidence)?input.evidence:[],
    existingWorkflow:existingWorkflow||'',
+   accel:normalizeAccelIntent(input.accel),
   })
   if(!choice&&existing&&requested){
    const family=workflowFamilyOf(existing.id,models)||templateFamily(existing,models)
@@ -890,6 +982,17 @@ export function studio({
   }
   if(modelActive()&&!choice.baseId){
    throw Error(`${choice.family} 系列没有可用底模，请检查模型库`)
+  }
+  // 统一补齐加速/步数结论：网页预览与 MCP 规划读到同一份标签，避免
+  // 一边显示 Turbo、另一边按普通步数执行。
+  if(choice&&choice.acceleration===undefined){
+   try{
+    const template=templates.find(item=>item.id===choice.workflow)
+    const state=templateAcceleration({template:{id:choice.workflow,entry:template?.entry},models:modelList()})
+    choice.accelerated=state.accelerated
+    choice.acceleration=state.acceleration
+    choice.steps=choice.steps??state.steps
+   }catch{}
   }
   return choice
  }
@@ -1037,8 +1140,11 @@ export function studio({
   return {job,image,actual:image?.renderRecord??job.renderRecord??null}
  }
  function localEditFamily(input,parent,blockers){
-  if(input.family!==undefined){
-   try{return normalizeFamily(input.family)}
+  // '' 与 undefined 同义：网页「自动」选项就是空串，语义是"由后端按本机
+  // 可用性选系列"，不能当成非法值。
+  const requested=typeof input.family==='string'?input.family.trim():input.family
+  if(requested!==undefined&&requested!==''){
+   try{return normalizeFamily(requested)}
    catch{blockers.push({code:'family_invalid',field:'family',message:'family 必须是 krea2、moss、qwen 或 fibo2'});return ''}
   }
   if(typeof input.workflow==='string'&&input.workflow){
@@ -1050,9 +1156,31 @@ export function studio({
     if(fromTemplate)return normalizeFamily(fromTemplate)
    }catch{}
   }
-  for(const value of [parent?.job?.family,parent?.job?.template]){
-   try{if(value)return normalizeFamily(value)}catch{}
+  // parent.job.template 存的是模板 id（例如 studio23-moss），不是系列名：
+  // 必须用与 input.workflow 相同的 workflowFamilyOf 解析，否则 normalizeFamily
+  // 必然抛错被吞，父作品回退只剩 job.family 生效。
+  const parentTemplate=typeof parent?.job?.template==='string'?parent.job.template:''
+  const parentFamily=parent?.job?.family
+   ||(parentTemplate?workflowFamilyOf(parentTemplate,modelList()):'')
+  if(parentFamily){
+   try{return normalizeFamily(parentFamily)}catch{}
   }
+  if(parentTemplate&&!workflowFamilyOf(parentTemplate,modelList())){
+   try{
+    const entry=workflowEntries().find(item=>item.id===parentTemplate)
+    const fromTemplate=entry?templateFamily(entry,modelList()):''
+    if(fromTemplate)return normalizeFamily(fromTemplate)
+   }catch{}
+  }
+  // 默认编辑系列下沉到这里：手动遮罩主路径（resolveLocalEditInput）与自动选区
+  // （precheckAutoEdit）共用同一个默认优先级 input.family > workflow > parent > 本机优先级，
+  // MCP 不传 family 时也不会再报 local_edit_family_required。
+  // 显式指定了工作流却认不出系列时不能猜：那样会和用户锁定的模板冲突。
+  if(typeof input.workflow==='string'&&input.workflow)return ''
+  try{
+   const preferred=defaultEditFamily({templates:workflowEntries(),models:modelList()})
+   if(preferred?.family)return normalizeFamily(preferred.family)
+  }catch{}
   return ''
  }
  function inspectCurrentLocalInputs(localEdit){
@@ -1350,8 +1478,9 @@ export function studio({
   if(source.value?.source==='studio'&&!parent){
    add('parent_image_not_found','editSource','Studio 原图已失效，请重新选择受信原图。')
   }
-  const familyInput=input.family===undefined&&!input.workflow?{...input,family:'qwen'}:input
-  const family=localEditFamily(familyInput,parent,blockers)
+  // 局部改图默认系列只由 localEditFamily 决定（含默认优先级），这里不再预解析，
+  // 否则手动遮罩路径与自动选区路径会出现两套结论。
+  const family=localEditFamily(input,parent,blockers)
   if(!family){
    if(!blockers.some(item=>item.code==='family_invalid')){
     add('local_edit_family_required','family','局部编辑必须明确选择 krea2、moss、qwen 或 fibo2 系列。')
@@ -1425,6 +1554,11 @@ export function studio({
   const active=entries(),recipes=sop.loadRegistry().recipes
   if(input.loras!==undefined&&input.modelSelection!==undefined)throw Error('手动 LoRA 修改不能与模型档案锁定同时提交')
   if(input.modelSelection!==undefined&&!validSelection(input.modelSelection))throw Error('modelSelection 必须是 {baseId,loras:[{id,strength}]} 或 null')
+  // 负面提示词与手动 LoRA 一旦规范化就固定下来：两者都会写进计划，并在
+  // planId 模式下从计划恢复（见 resolveInput），这是防篡改的同一份事实来源。
+  const negative=normalizeNegative(input.negative)
+  const manualLoras=normalizeManualLoras(input.loras)
+  input={...input,negative,...(manualLoras===undefined?{}:{loras:manualLoras})}
   const evidence=normalizeEvidence(input.evidence)
   const modelSelectionSpecified=Object.hasOwn(input,'modelSelection')&&input.modelSelection!==undefined
   const manualSelection=input.loras!==undefined||(modelSelectionSpecified&&input.modelSelection!==null)
@@ -1485,11 +1619,18 @@ export function studio({
    catch{}
   }
   const initial={id:d.workflow,hash:d.hash,prompt:d.prompt,seed:input.seed,count:localEdit?1:input.count,
-   ...(input.revision&&input.negative?{negative:input.negative}:{}),
+   // 负面提示词对所有请求都存（空串也存）：网页与 MCP 提交生成时只发
+   // {session, planId}，计划里没有就等于把负面词静默丢弃。
+   negative,
+   ...(manualLoras!==undefined?{loras:manualLoras}:{}),
    ...(input.width!==undefined?{width:input.width}:{}),
    ...(input.height!==undefined?{height:input.height}:{}),
    ...(input.steps!==undefined?{steps:input.steps}:{}),
    ...(familyPlan?{family:familyPlan.family,familyReasons:[...familyPlan.reasons],familySource:familyPlan.source}:{}),
+   ...(familyPlan?.unverified?{familyUnverified:true}:{}),
+   // 冷启动只有 family-experience 一条路径（已排除被点踩的底模与反例 LoRA），
+   // 这里只把它的「未验证」推荐原样带进计划。
+   ...(Array.isArray(familyPlan?.coldStart)&&familyPlan.coldStart.length?{familyColdStart:familyPlan.coldStart}:{}),
    ...(input.editSource?{editSource:input.editSource}:{}),
    ...(localEdit?{localEdit}:{}),
    ...(modelSelectionSpecified?{modelSelection:input.modelSelection===null?null:normalizeSelection(input.modelSelection)}:{}),evidence}
@@ -1600,6 +1741,8 @@ export function studio({
       }
      }catch{}
     }
+    // 冷启动推荐由 family-experience 单一路径给出：它已排除被点踩的底模与反例
+    // LoRA，并把「未验证」推荐写入 familyPlan.coldStart，studio 不再另算一份。
    }
    if(!p){
     try{
@@ -1619,7 +1762,12 @@ export function studio({
       p=composePlan({...initial,modelSelection:null,familyReasons:fallbackReasons,familySource:'default'})
       routeReasons=fallbackReasons
       routeSource='default'
-     }else throw e
+      // 冷启动推荐即使没能写进模板槽位，也保留为「未验证」参考，不谎称已套用。
+      if(Array.isArray(initial.familyColdStart)&&initial.familyColdStart.length){
+       routeReasons.push(`冷启动推荐 ${initial.familyColdStart.length} 个同系列 LoRA（未验证），当前模板没有可写槽位，未自动套用。`)
+       p={...p,unverified:true,familyReasons:routeReasons}
+      }
+      }else throw e
     }
     selectionSource=routeSource==='local-experience'?'local-experience':routeSource==='exact-author'?'exact-author':'default'
     selectionOrigin=routeSource==='local-experience'?'family-experience':routeSource==='exact-author'?'exact-author':'default'
@@ -2022,9 +2170,14 @@ export function studio({
   if(p.familyTrace){
    let effectiveGraph=p.workflow
    try{effectiveGraph=applyVariables(p.workflow,p.slots,p.args).workflow}catch{}
+   // 系列轨迹必须记录「最终提交图里真实的 LoRA 行」：手动 LoRA 计划里
+   // p.loras 只有手动新增的行，不含模板自带的受保护加速件，直接用它会让
+   // preflight({planId}) 复算出的轨迹与计划不一致而被判「系列已变化」。
+   let traceLoras=p.loras
+   try{traceLoras=boundLoras(effectiveGraph)}catch{}
    p.familyTrace=buildFamilyTrace({
     family:p.familyTrace.family,workflow:p.id,effective:effectiveGraph,
-    baseId:p.modelSelection?.baseId??null,loras:p.loras,models:modelView,
+    baseId:p.modelSelection?.baseId??null,loras:traceLoras,models:modelView,
     editSource:input.editSource,reasons:p.familyTrace.reasons,
     source:p.familyTrace.source||familyPlan?.source||'default',modelApplied:p.modelApplied===true,
    })
@@ -2032,11 +2185,24 @@ export function studio({
   const extra={
    decision:d,manualSelection,
    ...(input.revision?{revision:input.revision}:{}),
-   ...(input.revision&&input.negative?{negative:input.negative}:{}),
+   // 顶层 negative 对所有请求都写进计划（空串也写），planId 提交时原样恢复。
+   negative,
+   ...(manualLoras!==undefined?{loras:manualLoras}:{}),
    ...(input.source==='create'||input.source==='dsh'?{source:input.source}:{}),
    ...(input.width!==undefined?{width:input.width}:{}),
    ...(input.height!==undefined?{height:input.height}:{}),
    ...(input.steps!==undefined?{steps:input.steps}:{}),
+   // 规划结论随计划一起返回：网页预览与 MCP studio_plan 读到同一份步数/加速/指纹。
+   ...(p.steps!==undefined?{steps:p.steps}:{}),
+   // 计划契约：`workflow` 是模板 id（提交图只在 composePlan 内部使用），
+   // 同时给出同值的 `template` 便于消费方明确区分。
+   ...(p.template?{template:p.template}:{}),
+   ...(p.accelerated!==undefined?{accelerated:p.accelerated}:{}),
+   ...(p.acceleration?{acceleration:p.acceleration}:{}),
+   ...(p.degraded===true?{degraded:true}:{}),
+   ...(p.planSignature?{planSignature:p.planSignature}:{}),
+   ...(p.unverified===true?{unverified:true}:{}),
+   ...(Array.isArray(p.coldStart)&&p.coldStart.length?{coldStart:p.coldStart}:{}),
    decisionTrace:decisionTrace({
     workflow:d.workflow,workflowSource,workflowReason,
     selection:p.modelSelection,selectionSource,selectionReason,
@@ -2173,11 +2339,28 @@ export function studio({
   if(input.dimensions!==undefined)throw Error('维度只用于用户反馈，不能用于规划或生成')
   const d=memory.resolve(input.planId,input.session)
   if(input.project!==undefined&&projectName(input.project)!==d.project)throw Error('方案不属于该项目')
-  for(const key of ['id','hash','prompt','effectivePrompt','negative','loras','count','seed','ignoreMemory','modelSelection','evidence','category','galleryGuide','width','height','steps','family','editSource','familyTrace','mask','localEdit','preservation','renderRecord','decision','autoMask','target','autoRegion']){
+  // 负面提示词与手动 LoRA 是「只从计划恢复」的字段：调用方可以重复提交同值，
+  // 但一旦与计划不同就必须重新规划，不能借 planId 偷改已签发的方案。
+  if(input.negative!==undefined&&normalizeNegative(input.negative)!==normalizeNegative(d.negative)){
+   throw Error('修改参数后请重新规划')
+  }
+  if(input.loras!==undefined){
+   const wanted=normalizeManualLoras(input.loras)
+   const stored=normalizeManualLoras(d.loras)??[]
+   if(!sameValue(wanted??[],stored))throw Error('修改参数后请重新规划')
+  }
+  for(const key of ['id','hash','prompt','effectivePrompt','count','seed','ignoreMemory','modelSelection','evidence','category','galleryGuide','width','height','steps','family','editSource','familyTrace','mask','localEdit','preservation','renderRecord','decision','autoMask','target','autoRegion']){
    if(input[key]!==undefined)throw Error('修改参数后请重新规划')
   }
   const resolved={id:d.workflow,hash:d.hash,prompt:d.prompt,project:d.project,seed:d.seed,count:d.count,
    ignoreMemory:d.ignoreMemory,negative:d.negative,revision:d.revision,source:d.source,planId:d.planId,requestId:d.planId,session:input.session,decision:d,
+  }
+  // 旧计划没有 negative 字段时补空串，保证所有计划都有顶层 negative。
+  resolved.negative=normalizeNegative(d.negative)
+  if(Object.hasOwn(d,'loras')&&d.loras!==undefined){
+   const storedLoras=normalizeManualLoras(d.loras)
+   if(!Array.isArray(storedLoras))throw Error('方案中的手动 LoRA 已损坏，请重新规划')
+   resolved.loras=storedLoras
   }
   for(const key of ['width','height','steps']){
    if(!Object.hasOwn(d,key)||d[key]===undefined)continue
@@ -2199,7 +2382,12 @@ export function studio({
   resolved.pinnedModel=true
   if(Object.hasOwn(d,'modelSelection')){
    if(!validSelection(d.modelSelection))throw Error('方案中的模型选择已损坏，请重新规划')
-   resolved.modelSelection=d.modelSelection===null?null:normalizeSelection(d.modelSelection)
+   // 手动 LoRA 计划锁定的是「模板 + 手动权重」，composePlan 里两者互斥；此时
+   // 计划存的 modelSelection 只是 null 占位，恢复 loras 就够了，不再回传 null，
+   // 否则会撞上「手动 LoRA 与模型档案锁定同时提交」的互斥检查。
+   if(resolved.loras===undefined){
+    resolved.modelSelection=d.modelSelection===null?null:normalizeSelection(d.modelSelection)
+   }
   }
   if(Object.hasOwn(d,'modelReasons')&&(!Array.isArray(d.modelReasons)
    ||!d.modelReasons.length||!d.modelReasons.every(reason=>typeof reason==='string')||!modelPathsFree(d.modelReasons))){
@@ -2275,7 +2463,12 @@ export function studio({
   }
   return resolved
  }
- const paths={atlas:path.join(atlas,'data','agent-index.jsonl'),style:path.join(bank,'styles.json'),tag:path.join(bank,'tags_cn.json')}
+ // 未配置目录时该素材源直接不出现（不再指向任何固定本机路径）。
+ const atlasDir=atlas?path.resolve(atlas):'',bankDir=bank?path.resolve(bank):''
+ const paths={}
+ if(atlasDir)paths.atlas=path.join(atlasDir,'data','agent-index.jsonl')
+ if(bankDir)paths.style=path.join(bankDir,'styles.json')
+ if(bankDir)paths.tag=path.join(bankDir,'tags_cn.json')
  const sources=Object.keys(paths).filter(k=>fs.existsSync(paths[k]))
  const cache=new Map()
  function search(type,q=''){
@@ -2318,7 +2511,9 @@ export function studio({
    }
    if(count!==1)throw Error('局部编辑只能签发一张生成任务')
   }
-  let family=normalizeFamily(input.family??localEdit?.family)
+  // 与 normalizeRequest 同口径：空白 series 等于未指定。
+  const requestedFamily=typeof input.family==='string'&&!input.family.trim()?undefined:input.family
+  let family=normalizeFamily(requestedFamily??localEdit?.family)
   const tracedFamily=input.familyTrace?.family===undefined?undefined:normalizeFamily(input.familyTrace.family)
   if(family&&tracedFamily&&family!==tracedFamily)throw Error('系列与已保存的系列轨迹不一致，请重新规划')
   family=family??tracedFamily??familyWorkflowFamily(id)
@@ -2370,6 +2565,33 @@ export function studio({
   const original=structuredClone(entry.workflow)
   let workflow=original
   let slots=structuredClone(entry.surface.inputs)
+  // Architecture-adaptive backbone: bind the template's loaders to the local
+  // files of the same architecture and pick a LoRA-appropriate step count.
+  // Without an accelerator LoRA the template's accelerated steps are too low,
+  // so the plain base-model step count is used and the reason is reported.
+  let adaptation=null
+  const adaptFamily=family??familyWorkflowFamily(id)
+  // 采样档位（速度）与加速判定走同一套规则：加速模板保留真实 4/8 步，
+  // 普通模板才按 preview/fine 调整，避免网页快捷档位把 Turbo 模板改坏。
+  let templateAccel=null
+  try{templateAccel=templateAcceleration({template:{id,entry},models:modelList()})}catch{templateAccel=null}
+  const speedMode=normalizeSpeed(input.speed)
+  const speedSteps=input.speed!==undefined||steps!==undefined
+   ?(steps!==undefined?steps:adjustStepsForSpeed({steps:templateAccel?.steps,speed:speedMode,accelerated:templateAccel?.accelerated===true}))
+   :undefined
+  if(adaptFamily&&typeof adaptWorkflowFn==='function'&&modelActive()){
+   try{
+    const adapted=adaptWorkflowFn({
+     workflow,slots,family:adaptFamily,models:modelList(),
+     ...(speedSteps!==undefined&&speedSteps!==null?{requestedSteps:speedSteps}:{}),
+    })
+    if(record(adapted)&&record(adapted.workflow)&&Array.isArray(adapted.slots)){
+     workflow=adapted.workflow
+     slots=adapted.slots
+     adaptation=adapted
+    }
+   }catch{adaptation=null}
+  }
   const args={prompt:actualPrompt.trim(),seed:seed??randomInt(4294967292)}
   if(negative&&found.negative)args[found.negative]=negative
   let pinned=null
@@ -2387,7 +2609,9 @@ export function studio({
   if(explicit&&!modelEnabled)throw Error('模型服务未启用，不能锁定模型选择')
   if(pinnedModel&&hasSelection&&!modelEnabled)throw Error('模型服务未启用，原计划的模型锁定不能应用')
   if(explicit||automatic){
-   const source=explicit&&requested.loras.length>1
+   // 受保护加速件占满可写槽位的模板（studio23-krea2/moss）也要能写 1 个普通 LoRA：
+   // 只要锁定选择里有普通 LoRA 就交给 expandSlots / bindSelection 重建原生链。
+   const source=explicit&&requested.loras.length>=1
     ?expandSlots({graph:original,selection:requested,models:modelList()}):original
    const chosen=modelChoice(source,args.prompt,explicit?requested:null,evidence)
    pinned=chosen.selection===null?null:normalizeSelection(chosen.selection)
@@ -2399,6 +2623,28 @@ export function studio({
    if(pinned!==null){
     workflow=structuredClone(chosen.graph)
     slots=modelSlotsOnly(entry,workflow)
+   }
+  }
+  // 加速件缺失是可降级的（B-08）：底模/CLIP/VAE 缺失仍然报错，加速件缺失则剪掉
+  // 缺失的加速节点、沿用 adaptWorkflow 已写入的常规步数，并把降级状态写进计划。
+  const adaptationMissing=Array.isArray(adaptation?.missing)?adaptation.missing.filter(item=>record(item)):[]
+  const blockingMissing=adaptationMissing.filter(item=>item.role!=='accelerator')
+  const optionalMissing=adaptationMissing.filter(item=>item.role==='accelerator')
+  let degraded=false
+  if(pinned===null&&adaptationMissing.length){
+   if(blockingMissing.length)throw Error(describeMissingFiles(blockingMissing,modelList(),{family:adaptFamily}))
+   if(optionalMissing.length){
+    const dropped=dropMissingAccelerators(workflow,optionalMissing.map(item=>item.name))
+    if(dropped.dropped.length){
+     workflow=dropped.workflow
+     degraded=true
+     // 被剪掉的加速节点不再有参数槽位，避免把变量写进不存在的节点。
+     const liveNodes=new Set(Object.keys(workflow))
+     slots=slots.filter(slot=>{
+      const targets=slot?.bind===undefined?[]:Array.isArray(slot.bind)?slot.bind:[slot.bind]
+      return targets.every(target=>liveNodes.has(String(target).split('.')[0]))
+     })
+    }
    }
   }
   const parameters=applyRenderParameters(slots,args,{width,height,steps})
@@ -2443,9 +2689,66 @@ export function studio({
     modelApplied:pinned!==null,
    })
   }
+  const adaptationReasonsExtra=adaptation&&Array.isArray(adaptation.reasons)?adaptation.reasons:[]
   const lockedLocalEdit=localEdit?{...localEdit,workflowId:id,workflowHash:hash}:undefined
-  return {id,hash,count,args,workflow,slots,recipe,loras:selected,
+  // 统一的加速结论：以最终提交图为准（真实加速件 + 真实 KSampler 步数），
+  // 不再沿用适配前模板的静态结论；网页预览与 MCP 规划读到同一个标签。
+  let accelerationInfo=null
+  try{accelerationInfo=graphAcceleration({workflow:effective,models:modelList()})}catch{accelerationInfo=null}
+  // Report what is actually submitted: a model-archive lock rebuilds the graph,
+  // so the sampler in `effective` wins over the template-level decision.
+  const submittedSteps=Object.values(effective).map(node=>node?.inputs?.steps)
+   .find(value=>typeof value==='number'&&Number.isFinite(value))
+  const stepsUsed=accelerationInfo?.steps
+   ??(typeof submittedSteps==='number'?submittedSteps:undefined)
+   ??adaptation?.steps??effective.steps??effective.ks_steps
+  const accelerated=accelerationInfo?.accelerated===true
+  const accelerationText=degraded
+   ?(accelerationInfo?.baseTurbo
+     ?`${accelerationInfo.acceleration}；模板加速件缺失，已按底模加速执行`
+     :'加速件缺失，已回退常规步数')
+   :(accelerationInfo?.acceleration??'原生工作流')
+  // 执行方案签名必须包含提示词与尺寸，同一请求在网页与 MCP 得到同一签名。
+  const latentSize=(()=>{
+   for(const node of Object.values(effective)){
+    if(!record(node)||!record(node.inputs))continue
+    if(!/Empty.*Latent/i.test(String(node.class_type??'')))continue
+    if(Number.isInteger(node.inputs.width)&&Number.isInteger(node.inputs.height)){
+     return {width:node.inputs.width,height:node.inputs.height}
+    }
+   }
+   return null
+  })()
+  const sizeWidth=Number.isInteger(args.width)?args.width:Number.isInteger(width)?width:latentSize?.width??null
+  const sizeHeight=Number.isInteger(args.height)?args.height:Number.isInteger(height)?height:latentSize?.height??null
+  const coldStart=Array.isArray(input.familyColdStart)?input.familyColdStart:[]
+  // 签名必须覆盖「真正提交的那套 LoRA」：手动 LoRA、模型档案锁定、模板自带的
+  // 受保护加速件都来自最终执行图，所以 loras:[] 与 loras:[x] 必然不同。
+  const signatureLoras=(()=>{
+   try{
+    return boundLoras(effective).map(row=>({id:row.name,strength:row.strength}))
+   }catch{
+    return (Array.isArray(selected)?selected:[])
+     .filter(row=>row&&row.enabled!==false)
+     .map(row=>({id:row.name,strength:row.strength}))
+   }
+  })()
+  // `id`/`template` 是模板标识，`workflow` 是提交图本身（执行入口按图提交）。
+  return {id,hash,template:id,count,args,workflow,slots,recipe,loras:selected,
    parameters,modelSelection:pinned,modelApplied:pinned!==null,modelReasons,modelChanges,modelProtocol,
+   negative,
+   ...(stepsUsed!==undefined?{steps:stepsUsed}:{}),
+   planSignature:planFingerprint({
+    family,workflow:id,baseId:pinned?.baseId??familyTrace?.baseId??null,
+    loras:signatureLoras,steps:stepsUsed,accelerated,
+    prompt:actualPrompt,negative,width:sizeWidth,height:sizeHeight,
+   }),
+   accelerated,acceleration:accelerationText,
+   ...(accelerationInfo?.acceleratedBy?{acceleratedBy:accelerationInfo.acceleratedBy}:{}),
+   ...(degraded?{degraded:true}:{}),
+   ...(input.familyUnverified===true?{unverified:true}:{}),
+   ...(coldStart.length?{coldStart:coldStart.map(item=>({id:item.id,name:item.name,strength:item.strength,evidence:item.evidence,verified:false,reason:item.reason})),unverified:true}:{}),
+   ...(adaptationReasonsExtra.length?{modelReasons:[...modelReasons,...adaptationReasonsExtra]}:{}),
    ...(family?{family}:{}),...(editSource?{editSource}:{}),...(familyTrace?{familyTrace}:{}),
    ...(lockedLocalEdit?{localEdit:structuredClone(lockedLocalEdit)}:{})}
  }
@@ -2743,7 +3046,9 @@ export function studio({
    localVisionAvailable:record(visionOptions)&&typeof visionOptions.local==='function'&&!visionClosed(),
    verifyModels:diskModelRoots?verifyModelFiles:null,
   })
-  const studioApi={...helpers(atlas,skills,fetch,root),entries,search,sources,historicalImage:memory.historicalImage,projects:()=>[...new Set(['studio',...jobs.map(j=>j.project||'studio'),...memory.projects()])],models:()=>displayedModels(),authorImage,scanModels,registerMask:bytes=>registerMask(root,bytes),close,discoverClosed,prepare,prepareAuto,preflight,review,reconcile,start,select,image,vision:visionRoute,evaluateVision,research:research.research,researchTick:research.tick,closeResearchAuto:research.closeAuto,researchAutoEnabled:()=>research.autoEnabled,discover:discovery.discover,iterate:iteration.iterate,iterateTick:iteration.tick,iterateCompare:iteration.compare,resolvePlan:({planId,session}={})=>memory.resolve(planId,session),state:()=>({busy,jobs})}
+  // root 是工作室 API 的正式属性：handler 通过它定位 references 等数据目录。
+  // 外部（local.js / index.js）仍可以补丁赋值，但直接 handler(studio({root}), ...) 也不会再回退。
+  const studioApi={...helpers(atlasDir,skills,fetch,root),root,entries,search,sources,historicalImage:memory.historicalImage,projects:()=>[...new Set(['studio',...jobs.map(j=>j.project||'studio'),...memory.projects()])],models:()=>displayedModels(),authorImage,scanModels,modelScanState,registerMask:bytes=>registerMask(root,bytes),close,discoverClosed,prepare,prepareAuto,preflight,review,reconcile,start,select,image,vision:visionRoute,evaluateVision,research:research.research,researchTick:research.tick,closeResearchAuto:research.closeAuto,researchAutoEnabled:()=>research.autoEnabled,discover:discovery.discover,iterate:iteration.iterate,iterateTick:iteration.tick,iterateCompare:iteration.compare,resolvePlan:({planId,session}={})=>memory.resolve(planId,session),state:()=>({busy,jobs})}
   const v2Routes=routing(root,dshVision)
   const reviewer=createDailyReviewer({root,dshVision:configureReviewer(v2Routes,dshVision)})
   studioApi.dailyInspection=()=>{
@@ -2907,9 +3212,67 @@ export function studio({
    return {ok:true}
   }
   v2Runtime=installFeatures({root,watch:!!configuredModels&&galleryOptions?.autoScan!==false,studio:studioApi,workflows,dshVision,models:displayedModels},v2Routes)
-  studioApi.studioFeature=v2Runtime.run
+  // Batch 2 P0-3 / P0-4：目录可视化增删 + 首次启动四项自检，全部基于真实目录与真实服务。
+  const onboarding=createOnboardingTools({
+   root,
+   service,
+   comfyUrl:()=>client?.baseUrl||resolveComfyUrl(),
+   modelList:()=>modelList(),
+   workflowClasses:()=>{
+    const entries=workflowEntries()
+    const classes=new Set()
+    for(const entry of entries){
+     for(const node of Object.values(entry.entry?.workflow||{})){
+      const name=node?.class_type
+      if(typeof name==='string'&&name)classes.add(name)
+     }
+    }
+    return {count:entries.length,classes:[...classes].sort()}
+   },
+   onModelDirsChanged:reloadModelRoots,
+   onGalleryDirsChanged:resetGalleryRuntime,
+  })
+  studioApi.onboarding=onboarding
+  // 复用 v2-settings 通道：设置页新增的自检/目录动作先在这里处理，其余仍交给原生设置路由。
+  function onboardingKeys(data,allowed,label){
+   if(Object.keys(data).some(key=>!allowed.includes(key)))throw Error(`${label}包含不支持的字段`)
+  }
+  const runFeature=v2Runtime.run
+  studioApi.studioFeature=(key,data)=>{
+   if(key==='settings'&&record(data)){
+    if(data.action==='onboarding'){
+     onboardingKeys(data,['action'],'自检请求')
+     return onboarding.check()
+    }
+    if(data.action==='onboarding-dismiss'){
+     onboardingKeys(data,['action','dismissed'],'自检请求')
+     if(data.dismissed!==undefined&&typeof data.dismissed!=='boolean')throw Error('自检请求内容无效')
+     return onboarding.dismiss(data.dismissed!==false)
+    }
+    if(data.action==='onboarding-dirs'){
+     onboardingKeys(data,['action'],'目录请求')
+     return onboarding.directories()
+    }
+    if(data.action==='dir-add'){
+     onboardingKeys(data,['action','kind','dir','source','section'],'目录配置请求')
+     return onboarding.add(data)
+    }
+    if(data.action==='dir-remove'){
+     onboardingKeys(data,['action','kind','dir','index'],'目录配置请求')
+     return onboarding.remove(data)
+    }
+    // 模型扫描进度：复用设置通道，前端与 MCP 都能轮询"已入库 / 待算指纹"。
+    if(data.action==='model-scan-state'){
+     onboardingKeys(data,['action'],'扫描进度请求')
+     return {ok:true,scan:modelScanState()}
+    }
+    if(data.action==='model-scan'){
+     onboardingKeys(data,['action'],'模型扫描请求')
+     return scanModels()
+    }
+   }
+   return runFeature(key,data)
+  }
   if(fs.existsSync(path.join(root,'gallery-roots.json'))&&galleryOptions?.autoScan!==false)v2Runtime.start('house').catch(()=>{})
   return studioApi
-}
-
-
+ }

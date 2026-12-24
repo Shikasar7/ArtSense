@@ -604,6 +604,69 @@
   white-space: nowrap;
 }
 
+/* 计划标签：服务端方案逐字展示；本机只是提交前「参考」。 */
+.ct-plan-label {
+  min-width: 0;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2, #1b1d22) 88%, transparent);
+}
+
+.ct-plan-label.is-local {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--line) 70%, var(--muted));
+}
+
+.ct-plan-source {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 640;
+  letter-spacing: 0.02em;
+}
+
+.ct-plan-label.is-backend .ct-plan-source {
+  color: var(--text);
+}
+
+.ct-plan-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-plan-fields li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.ct-plan-fields li > span {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.ct-plan-fields li > strong {
+  color: var(--text);
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ct-plan-empty {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
 .ct-inline-details {
   min-width: 0;
 }
@@ -1519,3 +1582,11 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Batch 4：高级面板默认收起 + 空状态引导 */
+.ct-advanced-body{display:flex;flex-direction:column;gap:10px;padding-top:2px}
+.ct-empty-block{display:flex;flex-direction:column;gap:8px;padding:14px;border:1px dashed var(--line,#dce2eb);border-radius:10px;background:var(--soft,#f5f7fa)}
+.ct-empty-block .ct-empty{margin:0;padding:0;border:0;background:none;text-align:left}
+.ct-empty-actions{display:flex;flex-wrap:wrap;gap:8px}
+.ct-empty-primary{min-height:34px;padding:6px 14px;border:1px solid transparent;border-radius:9px;background:var(--accent,#315bce);color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.ct-empty-note{margin:0;color:var(--muted,#62656f);font-size:12px;line-height:1.5}

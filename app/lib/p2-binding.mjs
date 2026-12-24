@@ -1,4 +1,5 @@
 import { isMossNativeTurboBase } from './family-plan.mjs';
+import { modelRoleOfName, nativeChainOrder, rebuildNativeLoraChain } from './b2-lora-adapt.mjs';
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const WEIGHT_MIN = -20;
@@ -437,6 +438,71 @@ function selectedModel(catalog, id, kind) {
 }
 
 /**
+ * Rebuild a purely native LoraLoader chain so it carries the protected
+ * accelerator nodes unchanged (name, `strength_model` and the shipped
+ * `strength_clip`, MOSS ships 0) plus exactly the selected ordinary LoRAs.
+ *
+ * This is what makes one ordinary LoRA bindable on templates whose only native
+ * node is a protected accelerator, and what makes an older ordinary node
+ * possible to turn off. Returns null for a branched chain or an unverifiable
+ * rebuild, so the caller keeps its original, explicit error.
+ */
+function rebuildNativeChain({ graph, analysis, roleBySlot, desired }) {
+  const chain = nativeChainOrder(graph);
+  if (chain === null) return null;
+  const preserved = [];
+  const removedOrdinary = [];
+  for (const nodeId of chain.ids) {
+    const slot = analysis.slots.find((item) => item.componentId === nodeId);
+    const role = slot ? roleBySlot.get(slot) : null;
+    const inputs = graph[nodeId]?.inputs;
+    if (!isRecord(inputs)) return null;
+    if (role && role.role === 'protected') {
+      const name = inputs.lora_name;
+      if (typeof name !== 'string' || !name || isPlaceholder(name)) return null;
+      preserved.push({
+        name,
+        strength: inputs.strength_model,
+        clipStrength: inputs.strength_clip,
+      });
+      continue;
+    }
+    removedOrdinary.push({
+      nodeId,
+      name: typeof inputs.lora_name === 'string' ? inputs.lora_name : '',
+    });
+  }
+  let rebuilt;
+  try {
+    rebuilt = rebuildNativeLoraChain(graph, [
+      ...preserved,
+      ...desired.map((item) => ({
+        name: item.model.name,
+        strength: item.strength,
+        clipStrength: item.strength,
+      })),
+    ]);
+  } catch {
+    return null;
+  }
+  if (analyzeGraph(rebuilt.workflow).blockers.length) return null;
+  const changes = [];
+  for (const nodeId of rebuilt.nodeIds.slice(preserved.length)) {
+    changes.push({
+      nodeId,
+      classType: 'LoraLoader',
+      field: 'lora_name',
+      before: null,
+      after: rebuilt.workflow[nodeId].inputs.lora_name,
+    });
+  }
+  for (const item of removedOrdinary) {
+    changes.push({ nodeId: item.nodeId, classType: 'LoraLoader', field: 'lora_name', before: item.name, after: null });
+  }
+  return { graph: rebuilt.workflow, changes };
+}
+
+/**
  * Bind a ranked base/LoRA selection to a cloned API graph.
  * A single selected strength is applied to both model and CLIP branches.
  */
@@ -453,6 +519,10 @@ export function bindSelection(args) {
   if (typeof selection.baseId !== 'string' || !selection.baseId) fail('invalid_selection', 'selection.baseId 必须是非空字符串');
   if (!Array.isArray(selection.loras)) fail('invalid_selection', 'selection.loras 必须是数组');
   const baseModel = selectedModel(catalog, selection.baseId, 'base');
+  const baseRole = modelRoleOfName(baseModel.name);
+  if (baseRole !== 'base') {
+    fail('base_role_mismatch', `模型「${baseModel.name}」是 ${baseRole === 'clip' ? '文本编码器' : 'VAE'}，不能作为底模绑定`, { modelId: baseModel.id, role: baseRole });
+  }
   if ((catalog.byName.get(`base\0${normalizeName(baseModel.name)}`) ?? []).length !== 1) {
     fail('ambiguous_model_name', `底模文件名「${baseModel.name}」对应多个档案版本，无法生成无歧义的图`, { name: baseModel.name });
   }
@@ -526,6 +596,21 @@ export function bindSelection(args) {
   const emptySlots = analysis.slots.filter((slot) => roleBySlot.get(slot).role === 'empty');
   const ordinaryStandalone = analysis.slots.filter((slot) => roleBySlot.get(slot).role === 'ordinary' && slot.mode === 'single');
   const ordinaryStack = analysis.slots.filter((slot) => roleBySlot.get(slot).role === 'ordinary' && slot.mode === 'stack');
+  const hasStack = analysis.components.some((component) => component.mode === 'stack');
+  const writableSlots = emptySlots.length + ordinaryStack.length + ordinaryStandalone.length;
+  // A native graph that cannot take the selection in place — too few ordinary
+  // slots (templates whose only LoraLoader is a protected accelerator) or fewer
+  // selected LoRAs than existing ordinary nodes (turning old slots off) — is
+  // rebuilt instead of failing. Protected accelerators are preserved in both
+  // directions, so `cannot_disable_lora_loader` only remains for mixed graphs.
+  if (!hasStack
+    && (pending.length > writableSlots || pending.length < ordinaryStandalone.length)) {
+    const rebuilt = rebuildNativeChain({ graph, analysis, roleBySlot, desired });
+    if (rebuilt) {
+      const bound = bindSelection({ graph: rebuilt.graph, models, selection });
+      return { graph: bound.graph, changes: [...rebuilt.changes, ...bound.changes] };
+    }
+  }
   if (pending.length < ordinaryStandalone.length) {
     fail('cannot_disable_lora_loader', 'LoraLoader 没有独立开关，现有普通 LoRA 不能被静默停用，也没有足够的新选择来原位替换它', {
       nodeIds: ordinaryStandalone.map((slot) => slot.componentId),

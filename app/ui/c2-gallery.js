@@ -42,7 +42,7 @@
     gallery: {
       kicker: '本机作品索引',
       title: '作品库',
-      description: '集中查看日常、实验、待选和收藏作品，图片均来自本机受信接口。',
+      description: '集中查看日常、实验、待选和收藏作品，图片均来自本机接口。',
     },
     pending: {
       kicker: '待处理作品',

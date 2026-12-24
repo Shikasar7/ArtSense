@@ -7,6 +7,7 @@ import {
   sourceKey,
 } from './c2-up-image.mjs'
 import {
+  assertUpscalePlanAvailable,
   buildUpscaleWorkflow,
   comfyCapabilities,
   DEFAULT_POLL_MS,
@@ -19,6 +20,7 @@ import {
   SEEDVR2_UPSCALER,
   submitAndWait,
   unavailableCapabilities,
+  upscaleTargetSize,
   uploadTemporaryInput,
   UpscaleCancelledError,
 } from './c2-up-comfy.mjs'
@@ -69,6 +71,14 @@ function normalizeModel(value) {
   return model
 }
 
+// 引擎选择：不传时由 resolveUpscalePlan 按倍率自动挑（原生倍率匹配的通用放大模型优先）。
+function normalizeEngine(value) {
+  if (value === undefined || value === null || value === '') return ''
+  const engine = String(value).trim()
+  if (!['upscale-model', SEEDVR2_ENGINE].includes(engine)) throw Error('超分引擎仅支持 upscale-model 或 seedvr2-7b')
+  return engine
+}
+
 function parseSourceArgs(data) {
   const hasImage = typeof data.imageId === 'string' && data.imageId.trim() !== ''
   const hasGallery = typeof data.galleryId === 'string' && data.galleryId.trim() !== ''
@@ -80,7 +90,7 @@ function parseSourceArgs(data) {
 }
 
 function publicVersion(version) {
-  const engine = version.engine === SEEDVR2_ENGINE ? SEEDVR2_ENGINE : 'legacy'
+  const engine = [SEEDVR2_ENGINE, 'upscale-model'].includes(version.engine) ? version.engine : 'legacy'
   const mode = typeof version.mode === 'string' ? version.mode.slice(0, 40) : ''
   const storedModel = typeof version.model === 'string' ? version.model.slice(0, 512) : ''
   return {
@@ -207,7 +217,7 @@ export function createUpscale({
     try {
       objectInfo = await inspectComfy(client, { skipEnsure: true, timeoutMs: 8000 })
     } catch {
-      return publicCapabilities(unavailableCapabilities('无法读取 ComfyUI 节点信息，SeedVR2 7B 暂不可用'))
+      return publicCapabilities(unavailableCapabilities('无法读取 ComfyUI 节点信息，超分引擎暂不可用'))
     }
     return publicCapabilities(comfyCapabilities(objectInfo))
   }
@@ -217,14 +227,14 @@ export function createUpscale({
     try {
       objectInfo = await inspectComfy(client, { skipEnsure: true, timeoutMs: 8000 })
     } catch {
-      throw Error('当前无法读取 ComfyUI 节点信息，SeedVR2 7B 暂不可用')
+      throw Error('当前无法读取 ComfyUI 节点信息，超分引擎暂不可用')
     }
     const capabilities = comfyCapabilities(objectInfo)
-    if (!capabilities.available) throw Error(`SeedVR2 7B 当前不可用：${capabilities.reason}`)
+    if (!capabilities.available) throw Error(`超分引擎当前不可用：${capabilities.reason}`)
     return capabilities
   }
 
-  async function executeJob({ job, sourceRecord, resolved, scale }) {
+  async function executeJob({ job, sourceRecord, resolved, scale, plan: requestedPlan }) {
     const entry = active.get(job.jobId)
     try {
       if (service && typeof service.ready === 'function') await service.ready()
@@ -235,18 +245,21 @@ export function createUpscale({
       try {
         objectInfo = await inspectComfy(client, { skipEnsure: false, timeoutMs: 15000 })
       } catch {
-        throw Error('当前无法读取 ComfyUI 节点信息，SeedVR2 7B 暂不可用')
+        throw Error('当前无法读取 ComfyUI 节点信息，超分引擎暂不可用')
       }
       const capabilities = comfyCapabilities(objectInfo)
-      const targetWidth = Math.max(1, Math.round(resolved.width * scale))
-      const targetHeight = Math.max(1, Math.round(resolved.height * scale))
-      const plan = resolveUpscalePlan({
-        capabilities,
-        mode: 'auto',
-        scale,
-        model: SEEDVR2_UPSCALER,
-        targetPixels: targetWidth * targetHeight,
-      })
+      // 与 buildUpscaleWorkflow 共用同一套精确目标尺寸，避免计划/提交/记录三处各算一套。
+      const target = upscaleTargetSize(resolved.width, resolved.height, scale)
+      const plan = isRecord(requestedPlan)
+        ? requestedPlan
+        : resolveUpscalePlan({
+          capabilities,
+          mode: 'auto',
+          scale,
+          targetPixels: target.width * target.height,
+        })
+      // 计划可能生成于上一次扫描：执行前重新确认模型仍在实时目录里，缺失就直接失败。
+      assertUpscalePlanAvailable(capabilities, plan)
       job.mode = 'auto'
       job.model = plan.model
       job.engine = plan.engine
@@ -329,7 +342,8 @@ export function createUpscale({
     const parsed = parseSourceArgs(data)
     const scale = normalizeScale(data.scale)
     normalizeMode(data.mode)
-    normalizeModel(data.model)
+    const requestedModel = normalizeModel(data.model)
+    const requestedEngine = normalizeEngine(data.engine)
     if (activeJobId || startingJobId) throw Error('已有超分任务正在运行，请勿重复提交')
     const jobId = `upj-${crypto.randomUUID()}`
     startingJobId = jobId
@@ -338,17 +352,17 @@ export function createUpscale({
       assertOpen()
       const resolved = await resolveShared(parsed.kind, parsed.id)
       assertOpen()
-      const targetWidth = Math.max(1, Math.round(resolved.width * scale))
-      const targetHeight = Math.max(1, Math.round(resolved.height * scale))
-      if (targetWidth * targetHeight > MAX_OUTPUT_PIXELS) {
+      const target = upscaleTargetSize(resolved.width, resolved.height, scale)
+      if (target.width * target.height > MAX_OUTPUT_PIXELS) {
         throw Error('输出像素过大，已阻止本次超分以保护显存')
       }
       const plan = resolveUpscalePlan({
         capabilities,
         mode: 'auto',
         scale,
-        model: SEEDVR2_UPSCALER,
-        targetPixels: targetWidth * targetHeight,
+        model: requestedModel,
+        engine: requestedEngine,
+        targetPixels: target.width * target.height,
       })
       const { source: sourceRecord } = rememberSource(resolved)
       const state = store.load()
@@ -375,7 +389,7 @@ export function createUpscale({
       const entry = { controller, promptId: '' }
       active.set(jobId, entry)
       activeJobId = jobId
-      entry.promise = executeJob({ job, sourceRecord, resolved, scale })
+      entry.promise = executeJob({ job, sourceRecord, resolved, scale, plan })
       return { jobId, status: 'running' }
     } finally {
       if (startingJobId === jobId) startingJobId = null

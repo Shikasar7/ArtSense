@@ -952,6 +952,66 @@ function rewritePortArgs(argv, port) {
   if (!replaced) out.push("--port", portStr);
   return out;
 }
+const CMD_ARG_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const CMD_ARG_META = /[&|<>^()]/;
+const CMD_ARG_QUOTE = /[\s"&|<>^()]/;
+/**
+ * 把 `cmd.exe` 会二次解析的字符列出来。只有在「值必须加引号」时才需要判断这些
+ * —— 双引号内的 `&`、`|`、`<`、`>`、`^`、`(`、`)` 在 cmd 里本来就是字面量，
+ * 实测（临时 .bat 用 `set "V=%~1"` + `set /p` 回读）`"a&b"` 能原样送达 `a&b`。
+ */
+function cmdArgProblem(text) {
+  if (typeof text !== "string") return "\u4e0d\u662f\u5b57\u7b26\u4e32";
+  if (CMD_ARG_CONTROL.test(text)) return "\u5305\u542b\u63a7\u5236\u5b57\u7b26";
+  // %VAR% 会在 cmd 解析命令行时先行展开，无法在不引用变量的前提下传字面量；
+  // 单个 % （如 100%）没有闭合对，cmd 保持原样。
+  if (/%[^%]*%/.test(text)) return "\u5305\u542b %\u53d8\u91cf%\u5f15\u7528";
+  const quotes = text.split('"').length - 1;
+  if (quotes % 2 !== 0) return "\u5305\u542b\u5947\u6570\u4e2a\u53cc\u5f15\u53f7";
+  if (text.startsWith('"') || text.endsWith('"')) return "\u4ee5\u53cc\u5f15\u53f7\u5f00\u5934\u6216\u7ed3\u5c3e";
+  const segments = text.split('"');
+  for (let index = 1; index < segments.length; index += 2) {
+    // 双引号内的内容若还有空白或 cmd 元字符，cmd 会重新切分/解释这一段。
+    if (!segments[index] || /\s/.test(segments[index]) || CMD_ARG_META.test(segments[index])) {
+      return "\u53cc\u5f15\u53f7\u5185\u7684\u5185\u5bb9\u65e0\u6cd5\u5b89\u5168\u8f6c\u4e49";
+    }
+  }
+  return null;
+}
+/**
+ * 单个参数交给 cmd.exe 时的字面量形式。
+ *
+ * 返回的错误信息（而非静默改写）用于「宁可不启动，也不要传错参数」：
+ * 旧实现把内部 `"` 写成 `""`，实测 `a"b` 到 `%~1` 会变成 `a""b`，属于静默损坏。
+ */
+function encodeWindowsCmdArg(value) {
+  const text = String(value);
+  if (!CMD_ARG_QUOTE.test(text)) {
+    // 不含空白/引号/元字符：原样传递，命令行保持人类可读（如 --port 8188）。
+    const problem = cmdArgProblem(text);
+    if (problem) throw new Error(`\u65e0\u6cd5\u5b89\u5168\u4f20\u9012\u53c2\u6570「${text}」\uff1a${problem}`);
+    return text;
+  }
+  const problem = cmdArgProblem(text);
+  if (problem) throw new Error(`\u65e0\u6cd5\u5b89\u5168\u4f20\u9012\u53c2\u6570「${text}」\uff1a${problem}`);
+  return `"${text}"`;
+}
+/**
+ * Windows 不能直接 spawn .bat/.cmd（EINVAL）。即使调用方只给了原始命令，
+ * 这里也统一交给 cmd.exe：/d /s /c 后接整条带引号的命令行。
+ */
+function windowsBatchSpawnArgv(argv) {
+  if (process.platform !== "win32" || !Array.isArray(argv) || argv.length === 0) return argv;
+  if (!/\.(bat|cmd)$/i.test(String(argv[0] || ""))) return argv;
+  const comspec = process.env.ComSpec || process.env.COMSPEC || "cmd.exe";
+  const line = argv.map(value => encodeWindowsCmdArg(value)).join(" ");
+  return [comspec, "/d", "/s", "/c", `"${line}"`];
+}
+function isWindowsCmdWrapper(argv) {
+  return Array.isArray(argv) && argv.length >= 5
+    && /(^|[\\/])cmd(\.exe)?$/i.test(String(argv[0] || ""))
+    && argv[1] === "/d" && argv[2] === "/s" && argv[3] === "/c";
+}
 function parseLoopbackUrl(baseUrl) {
   let url;
   try {
@@ -1293,11 +1353,14 @@ var ComfySupervisor = class {
     const cwd = this.options.cwd ?? install ?? void 0;
     let spawned;
     try {
-      const child = spawn(argv[0], argv.slice(1), {
+      const spawnArgv = windowsBatchSpawnArgv(argv);
+      const child = spawn(spawnArgv[0], spawnArgv.slice(1), {
         cwd,
         stdio: ["ignore", "pipe", "pipe"],
         detached: false,
         windowsHide: true,
+        // 包装后的命令行自带引号，必须原样交给 cmd.exe，不能再被 Node 转义。
+        windowsVerbatimArguments: isWindowsCmdWrapper(spawnArgv) || void 0,
         env: {
           ...process.env,
           // 不指定的话 Windows 上 Python 按控制台代码页输出（GBK），
@@ -3429,6 +3492,7 @@ export {
   detectInstallation,
   diffusionModelsOf,
   discoverComfyInstances,
+  encodeWindowsCmdArg,
   ensureComfyImage,
   enumOf,
   executionFailed,

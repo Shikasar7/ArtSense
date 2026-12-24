@@ -1,4 +1,8 @@
 import { adaptProfiles } from './c2-adapt.mjs'
+import { accelerationVerdict } from './b3-plan.mjs'
+// 步数与「Turbo 底模」两个规则必须和后端规划共用同一份实现：
+// 前端档案自己再写一遍正则，就会出现「网页说 8 步、后端实际 24 步」的分叉（B-09/B-10）。
+import { FAMILY_STEP_PROFILE, isTurboBaseName } from './b2-lora-adapt.mjs'
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const PLACEHOLDER = /\{\{[^{}]+\}\}/
@@ -18,6 +22,10 @@ const BASE_LOADERS = new Map([
   ['CheckpointLoaderSimple', 'ckpt_name'],
   ['UNETLoader', 'unet_name'],
 ])
+// 整串锚定：`-16:9` 与 `1e3:2` 不是比例，不能被截成 16:9 / 3:2。
+// 预置模板的 ResolutionSelector 用的是「3:4 (Portrait Standard)」这种带括注的写法，
+// 所以只额外允许末尾一个括号说明，其余字符一律不接受。
+const ASPECT_RATIO = /^(\d+(?:\.\d+)?)\s*[:：/]\s*(\d+(?:\.\d+)?)\s*(?:[（(][^（()）]*[)）])?$/
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -212,9 +220,11 @@ function isResolutionSelectorNode(node) {
   return /ResolutionSelector/i.test(typeof node?.class_type === 'string' ? node.class_type : '')
 }
 
-function aspectRatioOf(value) {
+export function aspectRatioOf(value) {
   if (typeof value !== 'string') return null
-  const match = /(\d+(?:\.\d+)?)\s*[:：/]\s*(\d+(?:\.\d+)?)/.exec(value)
+  const text = value.trim()
+  if (!text) return null
+  const match = ASPECT_RATIO.exec(text)
   if (!match) return null
   const width = Number(match[1])
   const height = Number(match[2])
@@ -366,6 +376,29 @@ function baseModelAcceleration(model) {
   if (Array.isArray(model.tags) && model.tags.some(tag => typeof tag === 'string' && ACCELERATOR_TAG.test(tag.trim()))) return true
   const leaf = model.name.replace(/\\/g, '/').split('/').pop() ?? ''
   return ACCELERATOR_NAME.test(leaf)
+}
+
+/**
+ * 底模本身是否算「原生加速底模」：直接复用后端 `isTurboBaseName`。
+ * c2-profiles 以前自己用加速词命中底模文件名，于是 `schnell` 底模在网页被判成
+ * 加速、后端 `templateAcceleration`/`graphAcceleration` 却判成原生（B-09 分叉）。
+ */
+function baseIsTurbo(model) {
+  return typeof model?.name === 'string' && isTurboBaseName(model.name)
+}
+
+/**
+ * 采样步数：与 `b3-plan` 的 `templateAcceleration` 用完全相同的公式与同一份
+ * 系列步数表（`FAMILY_STEP_PROFILE`）。加速成立才用图里写死的加速步数，否则
+ * 回退该架构的常规步数（`profile.regular`）——加速件缺失时后端 `prepare`
+ * 就是这样执行的，网页档案必须报同一个数字（B-09 的残留）。
+ */
+function steppedProfile({ family, accelerated, graphSteps, slotSteps }) {
+  const profile = FAMILY_STEP_PROFILE[family] ?? null
+  const chosen = accelerated
+    ? (graphSteps ?? slotSteps ?? profile?.accelerated ?? null)
+    : (profile?.regular ?? graphSteps ?? slotSteps ?? null)
+  return { steps: chosen, profile }
 }
 
 function baseAccelerationLabel(model) {
@@ -564,7 +597,7 @@ function accelerationState({
   samplerStepValue,
   successfulJobs,
 }) {
-  const baseTurbo = baseModelAcceleration(base)
+  const baseTurbo = baseIsTurbo(base)
   const componentStates = loaderLoras(active)
     .map(component => {
       const state = classifyLoraAcceleration(component.name, loraIndex, base.family)
@@ -582,11 +615,20 @@ function accelerationState({
     && steps > 0
     && steps <= 12
 
-  const unverified = componentStates.find(item => !item.verified)
-  if (unverified) return { accelerated: false, acceleration: unverified.reason }
-  const verifiedCount = componentStates.length
+  const unverified = componentStates.filter(item => !item.verified)
+  const verifiedCount = componentStates.length - unverified.length
   const classCount = classNodes.length
   const componentMechanisms = verifiedCount + classCount
+  if (unverified.length) {
+    // 与规划共用加速口径（accelerationVerdict）：原生 Turbo 底模本身就是加速，
+    // 不因模板里的加速件未核实而把整份档案改口成"不可用"。
+    const verdict = accelerationVerdict({
+      baseTurbo, acceleratorCount: componentMechanisms, missingCount: unverified.length,
+    })
+    return verdict.accelerated
+      ? {accelerated: true, acceleration: verdict.acceleration}
+      : {accelerated: false, acceleration: unverified[0].reason}
+  }
   const fixedCombination = baseTurbo
     && verifiedCount === 1
     && classCount === 0
@@ -599,8 +641,14 @@ function accelerationState({
       acceleration: `已出图的固定组合 · ${steps} 步`,
     }
   }
-  if (baseTurbo && componentMechanisms > 0) return { accelerated: false, acceleration: '重复加速配置' }
-  if (componentMechanisms > 1) return { accelerated: false, acceleration: '重复加速配置' }
+  // 加速冲突与「Turbo 底模 + 加速件」统一走共享判定，和 b3-plan 的规划结论一致：
+  // 出厂模板的 Turbo 底模 + 4/8 步加速件只算一次加速，不再判成「重复加速配置」，
+  // 否则前端会过滤掉模板而后端照样选中它（B-09）。
+  const verdict = accelerationVerdict({ baseTurbo, acceleratorCount: componentMechanisms })
+  if (verdict.conflict) return { accelerated: false, acceleration: verdict.acceleration }
+  if (baseTurbo && componentMechanisms > 0) {
+    return { accelerated: true, acceleration: verdict.acceleration }
+  }
   if (/-8step$/i.test(template.id) && steps === 8 && samplerStepValue === 8) {
     return { accelerated: true, acceleration: '专属8步工作流' }
   }
@@ -654,7 +702,9 @@ export function buildProfiles({ templates, models, successfulJobs = [], adapt = 
     const height = finiteInteger(resolution.height, 1, 16384)
     const graphStepValue = graphSteps(active)
     const samplerStepValue = samplerSteps(active)
-    const steps = slotSteps ?? graphStepValue
+    // 模板静态步数只用于「专属 N 步工作流」这类启发式判定；真正对外汇报的
+    // 步数要等加速结论出来后，再按与后端同一公式结算（见 steppedProfile）。
+    const templateSteps = slotSteps ?? graphStepValue
     const parameters = parameterCapabilities(template, slots, resolution.multiple)
     const acceleration = accelerationState({
       active,
@@ -662,10 +712,16 @@ export function buildProfiles({ templates, models, successfulJobs = [], adapt = 
       loraIndex: modelIndex.loras,
       template,
       entry,
-      steps,
+      steps: templateSteps,
       samplerStepValue,
       successfulJobs: successfulIndex.get(`${id}\0${hash}`) ?? [],
     })
+    const steps = steppedProfile({
+      family: base.family,
+      accelerated: acceleration.accelerated === true,
+      graphSteps: graphStepValue,
+      slotSteps,
+    }).steps
     const key = `${id}\0${hash}`
     if (seen.has(key)) continue
     seen.add(key)

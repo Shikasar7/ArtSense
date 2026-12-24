@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import path from 'node:path'
-import {localService} from './service.js'
+import {localService, ensureDataDir} from './service.js'
 import {listLoras} from './loras.js'
 import fs from 'node:fs'
 import {studio} from './studio.js'
@@ -36,9 +36,15 @@ function safeGalleryError(value){
   ||/^[a-z]:/i.test(text)||/[a-z][a-z0-9+.-]*:\/\//i.test(text))return '作品库扫描失败'
  return text
 }
+// 参考图与素材上传/局部改图共用同一个工作室数据根目录（默认 app/local-data，
+// 可用 ARTSENSE_DATA_DIR 覆盖），避免读写分裂。
+function studioDataRoot(s){
+ const explicit=typeof s?.root==='string'&&s.root.trim()?path.resolve(s.root):''
+ return explicit||ensureDataDir()
+}
 export function handler(s,allowed,service=localService){
- const folder=new URL('./local-data/references/',import.meta.url)
- const manifest=new URL('index.json',folder)
+ const folder=path.join(studioDataRoot(s),'references')
+ const manifest=path.join(folder,'index.json')
  let referenceCache=null
  function referenceData(){
   if(referenceCache)return referenceCache
@@ -66,7 +72,7 @@ export function handler(s,allowed,service=localService){
      const {ids}=referenceData()
      const id=q.get('id')
      if(!ids.has(id)||!/^[a-f0-9]{64}\.(png|webp|jpg)$/.test(id))return reply(404,{error:'无此参考图'})
-     const file=new URL(id,folder)
+     const file=path.join(folder,id)
      if(!fs.lstatSync(file).isFile())throw Error('无效参考图')
      return reply(200,fs.readFileSync(file),'image/'+id.split('.')[1].replace('jpg','jpeg'))
     }
@@ -256,13 +262,14 @@ export function handler(s,allowed,service=localService){
 export function apply(ctx,config={}){
  ctx.inject(['webServer'],inner=>{
   const web=inner.get?.('webServer')??inner.webServer
-  const serve=handler(studio(config),req=>{
+  const app=studio(config)
+  // 与 local.js 保持同一契约：handler 通过 app.root 定位参考图目录。
+  app.root=typeof config?.root==='string'&&config.root.trim()?path.resolve(config.root):ensureDataDir()
+  const serve=handler(app,req=>{
    const conn=ctx.get?.('connection')
    return typeof conn?.requestRejection==='function'&&!conn.requestRejection(req)
   })
   for(const r of routes)inner.effect(()=>web.register({kind:'exact',path:base+r,handler:serve}))
  })
 }
-
-
 

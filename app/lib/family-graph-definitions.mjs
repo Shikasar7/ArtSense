@@ -1,4 +1,9 @@
 import { hashWorkflow } from '../engine/workflow.js'
+import {
+  FAMILY_STEP_PROFILE,
+  adaptiveSteps,
+  insertLoraChainAfterInPlace,
+} from './b2-lora-adapt.mjs'
 
 export const FAMILY_IDS = Object.freeze({
   krea2: 'studio23-krea2',
@@ -188,22 +193,29 @@ function seedSlot(bind, defaultValue) {
   })
 }
 
-function loraStackInputs(model, clip, accelerator) {
-  const inputs = {
-    model,
-    ...(clip === undefined ? {} : { clip }),
-    total_switch: true,
-    cpu_offload: false,
-    lora_count: 10,
+// Stock ComfyUI LoraLoader only: no third-party stack node is required.
+function loraChainNode(model, clip, accelerator) {
+  if (!accelerator) return null
+  return {
+    class_type: 'LoraLoader',
+    inputs: {
+      model,
+      ...(clip === undefined ? {} : { clip }),
+      lora_name: accelerator.name,
+      strength_model: accelerator.strength,
+      strength_clip: accelerator.clipStrength ?? (clip === undefined ? 0 : 1),
+    },
   }
-  for (let index = 1; index <= 10; index += 1) {
-    const fixed = Boolean(index === 1 && accelerator)
-    inputs[`lora_name_${index}`] = fixed ? accelerator.name : 'None'
-    inputs[`lora_switch_${index}`] = fixed
-    inputs[`strength_model_${index}`] = fixed ? accelerator.strength : 1
-    inputs[`strength_clip_${index}`] = fixed ? accelerator.clipStrength : (clip === undefined ? 0 : 1)
-  }
-  return inputs
+}
+
+function familySteps(family, {base, accelerator}) {
+  const profile = FAMILY_STEP_PROFILE[family] ?? FAMILY_STEP_PROFILE.krea2
+  return adaptiveSteps({
+    family,
+    rows: accelerator ? [{name: accelerator.name, strength: accelerator.strength, enabled: true}] : [],
+    baseName: base,
+    requested: profile.accelerated,
+  }).accelerated ? profile.accelerated : profile.regular
 }
 
 function allScalarInputKeys(workflow) {
@@ -232,10 +244,14 @@ function makeSchema(workflow, vars, title, description) {
 function kreaDefinition(models) {
   const defaults = DEFAULT_MODELS.krea2
   const base = selectBase('krea2', models, defaults.base)
-  const accelerator = selectAccelerator('krea2', models, defaults.accelerator)
+  const acceleratorName = selectAccelerator('krea2', models, defaults.accelerator)
+  const accelerator = acceleratorName
+    ? { name: acceleratorName, strength: defaults.acceleratorStrength, clipStrength: 1 }
+    : null
   const width = 1024
   const height = 1024
   const seed = 20261211
+  const steps = familySteps('krea2', { base, accelerator })
   const workflow = {
     10: {
       class_type: 'UNETLoader',
@@ -253,21 +269,13 @@ function kreaDefinition(models) {
       class_type: 'ModelSamplingAuraFlow',
       inputs: { model: ['10', 0], shift: 1.73 },
     },
-    20: {
-      class_type: 'JosiaLoraStack',
-      inputs: loraStackInputs(
-        ['15', 0],
-        ['11', 0],
-        { name: accelerator, strength: defaults.acceleratorStrength, clipStrength: 1 },
-      ),
-    },
     30: {
       class_type: 'CLIPTextEncode',
-      inputs: { clip: ['20', 1], text: '' },
+      inputs: { clip: ['11', 0], text: '' },
     },
     31: {
       class_type: 'CLIPTextEncode',
-      inputs: { clip: ['20', 1], text: '' },
+      inputs: { clip: ['11', 0], text: '' },
     },
     41: {
       class_type: 'EmptyLatentImage',
@@ -276,12 +284,12 @@ function kreaDefinition(models) {
     50: {
       class_type: 'KSampler',
       inputs: {
-        model: ['20', 0],
+        model: ['15', 0],
         positive: ['30', 0],
         negative: ['31', 0],
         latent_image: ['41', 0],
         seed,
-        steps: 4,
+        steps,
         cfg: 1,
         sampler_name: 'euler',
         scheduler: 'simple',
@@ -297,6 +305,11 @@ function kreaDefinition(models) {
       inputs: { images: ['60', 0], filename_prefix: 'studio23-krea2' },
     },
   }
+  insertLoraChainAfterInPlace(workflow, {
+    modelAnchor: ['15', 0],
+    clipAnchor: ['11', 0],
+    rows: accelerator ? [accelerator] : [],
+  })
   const vars = [
     ...promptSlots('30.inputs.text', '31.inputs.text'),
     seedSlot('50.inputs.seed', seed),
@@ -309,7 +322,7 @@ function kreaDefinition(models) {
       schedulerBind: '50.inputs.scheduler',
       width,
       height,
-      steps: 4,
+      steps,
       sampler: 'euler',
     }),
     slot('denoise', 'number', '50.inputs.denoise', {
@@ -337,8 +350,8 @@ function kreaDefinition(models) {
       family: 'krea2',
       version: 1,
       title: 'Krea2 文生图骨干',
-      description: '固定已验证 4 步加速槽位，其余 JosiaLoraStack 槽位供普通 LoRA 绑定。',
-      accelerated: true,
+      description: '原生 LoraLoader 链承载已验证加速件；无加速件时自动回退常规步数。',
+      accelerated: Boolean(accelerator),
     },
   }
 }
@@ -346,10 +359,14 @@ function kreaDefinition(models) {
 function mossDefinition(models) {
   const defaults = DEFAULT_MODELS.moss
   const base = selectBase('moss', models, defaults.base)
-  const accelerator = selectAccelerator('moss', models, defaults.accelerator)
+  const acceleratorName = selectAccelerator('moss', models, defaults.accelerator)
+  const accelerator = acceleratorName
+    ? { name: acceleratorName, strength: defaults.acceleratorStrength, clipStrength: 0 }
+    : null
   const width = 608
   const height = 816
   const seed = 893314176563448
+  const steps = familySteps('moss', { base, accelerator })
   const workflow = {
     28: {
       class_type: 'UNETLoader',
@@ -363,18 +380,10 @@ function mossDefinition(models) {
       class_type: 'VAELoader',
       inputs: { vae_name: defaults.vae },
     },
-    72: {
-      class_type: 'JosiaLoraStack',
-      inputs: loraStackInputs(
-        ['28', 0],
-        undefined,
-        { name: accelerator, strength: defaults.acceleratorStrength, clipStrength: 0 },
-      ),
-    },
     38: {
       class_type: 'SkipLayerGuidanceDiTSimple',
       inputs: {
-        model: ['72', 0],
+        model: ['28', 0],
         double_layers: '',
         single_layers: '22',
         start_percent: 0,
@@ -401,7 +410,7 @@ function mossDefinition(models) {
         negative: ['36', 0],
         latent_image: ['35', 0],
         seed,
-        steps: 8,
+        steps,
         cfg: 1,
         sampler_name: 'er_sde',
         scheduler: 'simple',
@@ -417,6 +426,11 @@ function mossDefinition(models) {
       inputs: { images: ['37', 0], filename_prefix: 'studio23-moss' },
     },
   }
+  insertLoraChainAfterInPlace(workflow, {
+    modelAnchor: ['28', 0],
+    clipAnchor: ['30', 0],
+    rows: accelerator ? [accelerator] : [],
+  })
   const vars = [
     ...promptSlots('29.inputs.text', '36.inputs.text'),
     seedSlot('31.inputs.seed', seed),
@@ -429,7 +443,7 @@ function mossDefinition(models) {
       schedulerBind: '31.inputs.scheduler',
       width,
       height,
-      steps: 8,
+      steps,
       sampler: 'er_sde',
     }),
     slot('denoise', 'number', '31.inputs.denoise', {
@@ -450,8 +464,8 @@ function mossDefinition(models) {
       family: 'moss',
       version: 1,
       title: 'MOSS 文生图骨干',
-      description: '固定已验证 8 步加速槽位，保留跳过层引导与 EmptyFlux2LatentImage 采样链。',
-      accelerated: true,
+      description: '原生 LoraLoader 链承载已验证加速件，保留跳过层引导与 EmptyFlux2LatentImage 采样链。',
+      accelerated: Boolean(accelerator),
     },
   }
 }
@@ -459,9 +473,14 @@ function mossDefinition(models) {
 function qwenDefinition(models) {
   const defaults = DEFAULT_MODELS.qwen
   const base = selectBase('qwen', models, defaults.base)
+  const acceleratorName = selectAccelerator('qwen', models, defaults.accelerator)
+  const accelerator = acceleratorName
+    ? { name: acceleratorName, strength: defaults.acceleratorStrength ?? 1, clipStrength: 0 }
+    : null
   const width = 1024
   const height = 1024
   const seed = 20261223
+  const steps = familySteps('qwen', { base, accelerator })
   const workflow = {
     1: {
       class_type: 'UNETLoader',
@@ -475,13 +494,9 @@ function qwenDefinition(models) {
       class_type: 'VAELoader',
       inputs: { vae_name: defaults.vae },
     },
-    20: {
-      class_type: 'JosiaLoraStack',
-      inputs: loraStackInputs(['1', 0], undefined, null),
-    },
     339: {
       class_type: 'QwenImage21Cache',
-      inputs: { model: ['20', 0], device: 'auto', dtype: 'default' },
+      inputs: { model: ['1', 0], device: 'auto', dtype: 'default' },
     },
     40: {
       class_type: 'TextEncodeQwenImage21',
@@ -505,7 +520,7 @@ function qwenDefinition(models) {
         negative: ['40', 1],
         latent_image: ['41', 0],
         seed,
-        steps: 4,
+        steps,
         cfg: 1,
         sampler_name: 'euler',
         scheduler: 'simple',
@@ -521,6 +536,11 @@ function qwenDefinition(models) {
       inputs: { images: ['60', 0], filename_prefix: 'studio23-qwen' },
     },
   }
+  insertLoraChainAfterInPlace(workflow, {
+    modelAnchor: ['1', 0],
+    clipAnchor: ['2', 0],
+    rows: accelerator ? [accelerator] : [],
+  })
   const vars = [
     ...promptSlots('40.inputs.prompt', '40.inputs.negative_prompt'),
     seedSlot('50.inputs.seed', seed),
@@ -533,7 +553,7 @@ function qwenDefinition(models) {
       schedulerBind: '50.inputs.scheduler',
       width,
       height,
-      steps: 4,
+      steps,
       sampler: 'euler',
     }),
     slot('denoise', 'number', '50.inputs.denoise', {
@@ -561,8 +581,9 @@ function qwenDefinition(models) {
       family: 'qwen',
       version: 1,
       title: 'Qwen Image 2.1 骨干',
-      description: '纯文本时由空潜空间采样，原图编辑时切换到 TextEncodeQwenImage21 的参考潜空间。',
+      description: '纯文本时由空潜空间采样，原图编辑时切换到 TextEncodeQwenImage21 的参考潜空间；原生 LoraLoader 链，无加速件时回退常规步数。',
       supportsEdit: true,
+      accelerated: Boolean(accelerator),
     },
   }
 }
@@ -570,9 +591,14 @@ function qwenDefinition(models) {
 function fiboDefinition(models) {
   const defaults = DEFAULT_MODELS.fibo2
   const base = selectBase('fibo2', models, defaults.base)
+  const acceleratorName = selectAccelerator('fibo2', models, defaults.accelerator)
+  const accelerator = acceleratorName
+    ? { name: acceleratorName, strength: defaults.acceleratorStrength ?? 1, clipStrength: 0 }
+    : null
   const width = 1024
   const height = 1024
   const seed = 911052853528541
+  const steps = familySteps('fibo2', { base, accelerator })
   const workflow = {
     1: {
       class_type: 'UNETLoader',
@@ -585,10 +611,6 @@ function fiboDefinition(models) {
     3: {
       class_type: 'VAELoader',
       inputs: { vae_name: defaults.vae },
-    },
-    20: {
-      class_type: 'JosiaLoraStack',
-      inputs: loraStackInputs(['1', 0], undefined, null),
     },
     4: {
       class_type: 'TextEncodeFibo2',
@@ -606,12 +628,12 @@ function fiboDefinition(models) {
     5: {
       class_type: 'KSampler',
       inputs: {
-        model: ['20', 0],
+        model: ['1', 0],
         positive: ['4', 0],
         negative: ['4', 1],
         latent_image: ['4', 2],
         seed,
-        steps: 4,
+        steps,
         cfg: 1,
         sampler_name: 'euler',
         scheduler: 'simple',
@@ -631,6 +653,11 @@ function fiboDefinition(models) {
       inputs: { image: 'studio23-input.png' },
     },
   }
+  insertLoraChainAfterInPlace(workflow, {
+    modelAnchor: ['1', 0],
+    clipAnchor: ['2', 0],
+    rows: accelerator ? [accelerator] : [],
+  })
   const vars = [
     ...promptSlots('4.inputs.prompt', '4.inputs.negative_prompt'),
     seedSlot('5.inputs.seed', seed),
@@ -643,7 +670,7 @@ function fiboDefinition(models) {
       schedulerBind: '5.inputs.scheduler',
       width,
       height,
-      steps: 4,
+      steps,
       sampler: 'euler',
     }),
     slot('denoise', 'number', '5.inputs.denoise', {
@@ -664,8 +691,9 @@ function fiboDefinition(models) {
       family: 'fibo2',
       version: 1,
       title: 'FIBO2 Edit Turbo 骨干',
-      description: 'TextEncodeFibo2 单原图编辑，LoadImage 占位不暴露为图片类型槽位。',
+      description: 'TextEncodeFibo2 单原图编辑，LoadImage 占位不暴露为图片类型槽位；原生 LoraLoader 链。',
       requiresSource: true,
+      accelerated: Boolean(accelerator),
     },
   }
 }

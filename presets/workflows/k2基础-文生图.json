@@ -42,70 +42,11 @@
       "title": "①d 采样偏移 shift"
     }
   },
-  "20": {
-    "class_type": "JosiaLoraStack",
-    "inputs": {
-      "model": [
-        "15",
-        0
-      ],
-      "clip": [
-        "11",
-        0
-      ],
-      "total_switch": true,
-      "cpu_offload": false,
-      "lora_count": 6,
-      "lora_name_1": "krea2\\krea2_turbo_4step_rank_64_lora_comfyui.safetensors",
-      "lora_switch_1": true,
-      "strength_model_1": 1.0,
-      "strength_clip_1": 1.0,
-      "lora_name_2": "krea2\\RealismSlider-v1.safetensors",
-      "lora_switch_2": false,
-      "strength_model_2": 1.5,
-      "strength_clip_2": 1.0,
-      "lora_name_3": "krea2\\krea2-Cc-丰盈-人像.safetensors",
-      "lora_switch_3": false,
-      "strength_model_3": 0.6,
-      "strength_clip_3": 1.0,
-      "lora_name_4": "None",
-      "lora_switch_4": false,
-      "strength_model_4": 0.8,
-      "strength_clip_4": 1.0,
-      "lora_name_5": "None",
-      "lora_switch_5": false,
-      "strength_model_5": 0.8,
-      "strength_clip_5": 1.0,
-      "lora_name_6": "None",
-      "lora_switch_6": false,
-      "strength_model_6": 0.8,
-      "strength_clip_6": 1.0,
-      "lora_name_7": "None",
-      "lora_switch_7": true,
-      "strength_model_7": 0.8,
-      "strength_clip_7": 0.0,
-      "lora_name_8": "None",
-      "lora_switch_8": true,
-      "strength_model_8": 0.8,
-      "strength_clip_8": 0.0,
-      "lora_name_9": "None",
-      "lora_switch_9": true,
-      "strength_model_9": 0.8,
-      "strength_clip_9": 0.0,
-      "lora_name_10": "None",
-      "lora_switch_10": true,
-      "strength_model_10": 0.8,
-      "strength_clip_10": 0.0
-    },
-    "_meta": {
-      "title": "② LoRA 三槽（启停 + 权重）"
-    }
-  },
   "30": {
     "class_type": "CLIPTextEncode",
     "inputs": {
       "clip": [
-        "20",
+        "71",
         1
       ],
       "text": ""
@@ -118,7 +59,7 @@
     "class_type": "CLIPTextEncode",
     "inputs": {
       "clip": [
-        "20",
+        "71",
         1
       ],
       "text": ""
@@ -159,7 +100,7 @@
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "20",
+        "71",
         0
       ],
       "positive": [
@@ -176,10 +117,10 @@
       ],
       "seed": 20261211,
       "steps": 4,
-      "cfg": 1.0,
+      "cfg": 1,
       "sampler_name": "euler",
       "scheduler": "simple",
-      "denoise": 1.0
+      "denoise": 1
     },
     "_meta": {
       "title": "⑤ 采样器（4 步 turbo）"
@@ -212,6 +153,22 @@
     },
     "_meta": {
       "title": "⑦ 保存"
+    }
+  },
+  "71": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "model": [
+        "15",
+        0
+      ],
+      "clip": [
+        "11",
+        0
+      ],
+      "lora_name": "krea2\\krea2_turbo_4step_rank_64_lora_comfyui.safetensors",
+      "strength_model": 1,
+      "strength_clip": 1
     }
   }
 }

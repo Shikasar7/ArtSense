@@ -95,7 +95,7 @@
     return box
   }
 
-  async function open(value = 'create') {
+  async function open(value = 'create', options = {}) {
     const key = normalizeKey(value)
     if (!ready && key !== 'create') {
       pending = key
@@ -136,7 +136,7 @@
         cleanup = await win.C2Lab.mount(host)
       } else if (MANAGE_VIEWS.has(key)) {
         if (!win.C2Manage?.mount) throw Error('原生管理模块尚未加载，请刷新页面')
-        cleanup = await win.C2Manage.mount(host, key)
+        cleanup = await win.C2Manage.mount(host, key, options && typeof options === 'object' ? options : {})
       } else {
         throw Error('暂不支持打开该页面')
       }
@@ -207,6 +207,46 @@
   }
 
   const svc = byId('serviceTools')
+
+  // 「检查服务」失败时必须显式弹窗（不能只写在 hover title 里）。
+  function serviceDialog(title, detail, actions = []) {
+    // 挂在 body 上：创作页时 #c2Page 是隐藏的，挂进去会看不见。
+    const host = document.body || doc.body
+    const previous = doc.querySelector('.cb-service-dialog')
+    if (previous) previous.remove()
+    const backdrop = doc.createElement('div')
+    backdrop.className = 'cb-service-backdrop'
+    const box = doc.createElement('section')
+    box.className = 'cb-service-dialog'
+    box.setAttribute('role', 'dialog')
+    box.setAttribute('aria-modal', 'true')
+    box.setAttribute('aria-label', title)
+    const heading = doc.createElement('h2')
+    heading.textContent = title
+    const body = doc.createElement('p')
+    body.textContent = String(detail || '').slice(0, 600)
+    const footer = doc.createElement('div')
+    footer.className = 'cb-service-dialog-actions'
+    const close = doc.createElement('button')
+    close.type = 'button'
+    close.textContent = '知道了'
+    close.onclick = () => backdrop.remove()
+    footer.append(close)
+    for (const action of actions) {
+      const button = doc.createElement('button')
+      button.type = 'button'
+      button.className = 'cb-service-primary'
+      button.textContent = action.label
+      button.onclick = () => { backdrop.remove(); action.run() }
+      footer.append(button)
+    }
+    box.append(heading, body, footer)
+    backdrop.append(box)
+    backdrop.onclick = event => { if (event.target === backdrop) backdrop.remove() }
+    host.append(backdrop)
+    try { footer.lastElementChild?.focus?.() } catch {}
+  }
+
   async function checkService() {
     if (!svc) return
     const statusButton = svc.querySelector?.('[data-svc]')
@@ -222,18 +262,37 @@
       statusButton.title = String(reply.message || 'ComfyUI 服务状态')
       statusButton.onclick = async () => {
         if (reply.online) { await checkService(); return }
-        if (!reply.canStart) { await checkService(); return }
+        if (!reply.canStart) {
+          // 未连接且无法自动启动：明确告知原因与下一步，而不是静默重试。
+          serviceDialog(
+            'ComfyUI 还没有连接',
+            String(reply.message || '工作台没有检测到可用的 ComfyUI 服务。')
+              + ' 可以先手动启动 ComfyUI，或在「设置 → 首次启动自检」里按提示处理。',
+            [
+              {label: '打开首次自检', run: () => void open('settings', {focus: 'onboarding'})},
+              {label: '重新检查', run: () => void checkService()},
+            ],
+          )
+          return
+        }
         statusButton.disabled = true
         try {
           await callApi('service', { action: 'start' })
           await checkService()
         } catch (error) {
-          toast(error)
+          serviceDialog('启动 ComfyUI 失败', String(error?.message || error || '启动命令没有成功执行。'), [
+            {label: '打开首次自检', run: () => void open('settings', {focus: 'onboarding'})},
+          ])
         } finally { statusButton.disabled = false }
       }
-    } catch {
+    } catch (error) {
       statusButton.textContent = '重新连接'
-      statusButton.onclick = () => void checkService()
+      statusButton.onclick = () => {
+        serviceDialog('暂时连不上本机服务', String(error?.message || error || '工作台服务没有响应，请确认它还在运行。'), [
+          {label: '重新检查', run: () => void checkService()},
+        ])
+        void checkService()
+      }
     }
   }
 
@@ -266,6 +325,19 @@
 
   Object.assign(win.B || (win.B = {}), { open, legacy, reloadCatalog })
 
+  // 首次启动：自检没有全部通过且用户没选「以后不再弹出」时，直接落到设置页的自检面板；
+  // 选择跳过后只在本地记住（服务端 onboarding.json 也有记录，换浏览器同样生效）。
+  const ONBOARD_SKIP_KEY = 'artsense.onboarding.dismissed'
+  async function firstRunCheck() {
+    try {
+      if (win.localStorage?.getItem(ONBOARD_SKIP_KEY) === '1') return false
+      const reply = await callApi('v2-settings', { action: 'onboarding' })
+      if (!reply || reply.ok === true) return false
+      if (reply.dismissed === true) return false
+      return true
+    } catch { return false }
+  }
+
   async function boot() {
     try {
       if (typeof win.U?.init !== 'function') throw Error('创作核心尚未加载')
@@ -278,6 +350,9 @@
         const target = pending
         pending = ''
         await open(target)
+      } else if (await firstRunCheck()) {
+        // 首次自检未通过：直接跳到设置页的自检面板。
+        await open('settings', {focus: 'onboarding'})
       }
     } catch (error) {
       ready = false

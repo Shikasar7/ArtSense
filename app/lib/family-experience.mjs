@@ -13,6 +13,13 @@ import {
   isNativeTurboBase,
   templateFixedAccelerators,
 } from './family-plan.mjs'
+import {
+  coldStartLoras,
+  crossSceneRecallWeight,
+  normalizeAccelIntent,
+  templateAcceleration,
+} from './b3-plan.mjs'
+import { modelRoleOfName } from './b2-lora-adapt.mjs'
 
 const POSITIVE = new Set(['adopted', 'kept', 'positive', 'recommended', 'recommend', 'works', 'good', 'prefer', 'preferred', 'useful', '有效', '推荐', '正例', '好评'])
 const NEGATIVE = new Set(['rejected', 'reject', 'negative', 'avoid', 'fails', 'fail', 'bad', 'counterexample', 'veto', '反例', '负例', '避免', '无效', '不推荐', '踩坑'])
@@ -171,16 +178,13 @@ function containsTerm(prompt, term) {
   return value.includes(word)
 }
 
-function relevantWeight(prompt, sourcePrompt, reported) {
-  const request = text(prompt)
-  const source = text(sourcePrompt)
-  if (!request || !source) return 0
-  const lexical = promptRelevance(request, source)
-  if (lexical < 0.45) return 0
-  const stated = typeof reported === 'number' && Number.isFinite(reported)
-    ? clamp(reported, 0, 1)
-    : null
-  return stated === null ? lexical : Math.min(lexical, stated >= 0.45 ? stated : 0)
+function relevantWeight(prompt, sourcePrompt, reported, {negative = false} = {}) {
+  // 同画风跨场景共用一次召回：场景词不同但画风一致时放宽 0.45 门槛，
+  // 让已采纳的 LoRA 可以在相近画风里复用；没有画风交集仍保持严格判定。
+  // 反例（negative）永不放宽：弱相关的失败作品不应进入全局黑名单。
+  return crossSceneRecallWeight({
+    prompt: text(prompt), sourcePrompt: text(sourcePrompt), reported, threshold: 0.45, negative,
+  })
 }
 
 function strengthForColdStart(model) {
@@ -293,19 +297,22 @@ function collectFeedback({models,evidence,jobs,galleryRows,explicitEvidence,prom
     const job = jobForImage(jobs, row.imageId)
     const selection = normalizeJobSelection(job, byId)
     if (!selection) continue
-    const relevance = relevantWeight(prompt, job?.prompt, row.relevance)
+    const kind = verdictKind(row.verdict)
+    if (kind === 'neutral') continue
+    // 反例必须走严格门槛：跨场景的画风放宽只服务正例召回。
+    const relevance = relevantWeight(prompt, job?.prompt, row.relevance, {negative: kind === 'negative'})
     if (relevance < 0.45) continue
-    if (counted.has(row.imageId) || verdictKind(row.verdict)==='neutral') continue
+    if (counted.has(row.imageId)) continue
     counted.add(row.imageId)
     pushSelection(selection, row.verdict, 0.5 + relevance, 'memory')
   }
 
   for (const row of Array.isArray(galleryRows) ? galleryRows : []) {
     if (!isRecord(row) || row.section === 'experiment' || row.meta?.experiment === true) continue
-    const relevance = relevantWeight(prompt, row.prompt ?? row.meta?.prompt, row.relevance)
-    if (relevance < 0.45) continue
     const kind = verdictKind(row.verdict)
     if (kind === 'neutral') continue
+    const relevance = relevantWeight(prompt, row.prompt ?? row.meta?.prompt, row.relevance, {negative: kind === 'negative'})
+    if (relevance < 0.45) continue
     // PNG metadata can omit subfolders and list disabled stack slots.
     // A linked Studio job is authoritative for the actual submitted mix.
     if (row.studioImageId) {
@@ -454,7 +461,34 @@ function rankSelections({
         source: metadata.authorHit ? 'exact-author' : 'default',
         hasEvidence: false,
         coldMetadata: true,
+        unverified: true,
         metadata,
+      })
+    }
+    // 冷启动推荐：按文件名 / 知识卡 / 触发词命中同系列可用 LoRA，统一标注未验证。
+    for (const pick of Array.isArray(options.coldPicks) ? options.coldPicks : []) {
+      if (!pick || typeof pick.id !== 'string') continue
+      const model = options.modelsById.get(pick.id)
+      if (!model || model.available !== true || model.family !== family || isAcceleratorModel(model)) continue
+      if (negativeBaselines.has(base.id) || negativeLoras.has(`${base.id}\0${model.id}`)) continue
+      if (coldCandidates.some(item => item.actualBaseId === base.id
+        && item.selection?.loras?.some(lora => lora.id === model.id))) continue
+      coldCandidates.push({
+        selection: {baseId: base.id, loras: [{id: model.id, strength: pick.strength}]},
+        actualBaseId: base.id,
+        score: baseBonus + basePrompt + 12 + (pick.evidence?.length ?? 0) * 2,
+        source: 'cold-start',
+        hasEvidence: false,
+        coldMetadata: true,
+        unverified: true,
+        metadata: {
+          nameHit: (pick.evidence ?? []).includes('名称'),
+          authorHit: false,
+          triggerHits: pick.matchedTriggers ?? [],
+          strength: pick.strength,
+          strengthReason: pick.reason,
+          score: 12,
+        },
       })
     }
   }
@@ -473,6 +507,7 @@ export function chooseFamilyPlan({
   templates,
   models,
   input = {},
+  accel = 'auto',
   prompt = '',
   evidence = [],
   jobs = [],
@@ -488,7 +523,10 @@ export function chooseFamilyPlan({
   const autoFamily = !requestedFamily && !input.editSource
   const candidates = allTemplates.filter(item => {
     if (requestedFamily && item.family !== requestedFamily) return false
-    if (input.editSource && !['qwen', 'fibo2'].includes(item.family)) return false
+    // 局部改图四系列都允许：Krea2 / MOSS 走像素合成骨干，Qwen / FIBO2 走原图编辑。
+    // 同分时靠下面的 editDefault（qwen > fibo2 > krea2/moss）体现文档里的偏好顺序，
+    // 不再用硬过滤把 Krea2 / MOSS 兜底排除在外。
+    if (input.editSource && !FAMILY_NAMES.includes(item.family)) return false
     if (autoFamily && !/^studio23-/.test(item.id)) return false
     if (item.family === 'fibo2' && !input.editSource) return false
     if (input.workflow && item.id !== input.workflow) return false
@@ -496,14 +534,46 @@ export function chooseFamilyPlan({
   })
   if (!candidates.length) return null
 
+  // 网页与 MCP 共用同一套加速判定：模板的固定加速件必须在本机可用才算加速；
+  // 默认（auto）在同系列存在未加速模板时优先普通版，两端因此给出同一个工作流。
+  const intent = normalizeAccelIntent(accel)
+  const accelerationOf = new Map(candidates.map(candidate => [candidate.id, templateAcceleration({
+    template: {id: candidate.id, entry: candidate.template?.entry},
+    models: profiles,
+  })]))
+  // 同一批量里按加速意图收窄候选：auto/native 在同系列存在普通模板时优先普通版，
+  // accel 优先"加速件本机可用"的模板。这样网页与 MCP 拿到同一份候选池。
+  const plainByFamily = new Map()
+  for (const candidate of candidates) {
+    const row = plainByFamily.get(candidate.family) ?? {plain: [], accelerated: []}
+    if (accelerationOf.get(candidate.id)?.accelerated) row.accelerated.push(candidate)
+    else row.plain.push(candidate)
+    plainByFamily.set(candidate.family, row)
+  }
+  const keep = new Set()
+  for (const [family, row] of plainByFamily) {
+    // accel 意图优先"加速件本机可用"的模板；只有加速底模（Turbo）而没有可用加速件时
+    // 不再优先选它，避免选到加速件缺失的模板；再不行才回退普通模板。
+    const verifiedAccel = row.accelerated.filter(item => accelerationOf.get(item.id)?.verified)
+    const turboAccel = row.accelerated.filter(item => accelerationOf.get(item.id)?.acceleratedBy === 'base')
+    const pool = intent === 'accel'
+      ? (verifiedAccel.length ? verifiedAccel : turboAccel.length ? turboAccel : row.plain.length ? row.plain : row.accelerated)
+      : (row.plain.length ? row.plain : row.accelerated)
+    for (const item of pool) keep.add(item.id)
+  }
+  const keptCandidates = keep.size ? candidates.filter(item => keep.has(item.id)) : candidates
+  // 加速配置互相冲突（多个加速件）的模板不再进入选择；只有全部候选都冲突时才退回。
+  const safeCandidates = keptCandidates.filter(item => accelerationOf.get(item.id)?.conflict !== true)
+  const effectiveCandidates = safeCandidates.length ? safeCandidates : keptCandidates
+
   const feedback = collectFeedback({models: profiles, evidence, jobs, galleryRows, explicitEvidence, prompt})
   const ranked = []
-  for (const candidate of candidates) {
+  for (const candidate of effectiveCandidates) {
     const family = candidate.family
     if (!FAMILY_NAMES.includes(family)) continue
     const summary = feedbackSummary(feedback, family)
     const baseModels = profiles
-      .filter(model => model.kind === 'base' && model.available === true && model.family === family)
+      .filter(model => model.kind === 'base' && model.available === true && model.family === family && modelRoleOfName(model.name) === 'base')
       .sort((left, right) => Number(right.id === candidate.baseModel?.id) - Number(left.id === candidate.baseModel?.id) || left.id.localeCompare(right.id))
     const basePool = baseModels.length ? baseModels : [candidate.baseModel].filter(Boolean)
     const templateHasAccelerator = templateFixedAccelerators(candidate.template, profiles).length > 0
@@ -516,7 +586,13 @@ export function chooseFamilyPlan({
         templateBase: candidate.baseModel,
         templateHasAccelerator,
         allowMossTurboOffload,
-        options: {feedback, prompt, modelsById: byId, models: profiles},
+        options: {
+          feedback,
+          prompt,
+          modelsById: byId,
+          models: profiles,
+          coldPicks: coldStartLoras({models: profiles, family, prompt, limit: 3}),
+        },
       })
     }
     const familyPrompt = familyScore(family, prompt)
@@ -527,7 +603,8 @@ export function chooseFamilyPlan({
     const existingBonus = candidate.id === existingWorkflow ? 1 : 0
     const evidenceBonus = summary.net * 6
     const availability = basePool.length ? 2 : -60
-    const score = templateBonus + editDefault + existingBonus + evidenceBonus + availability + familyPrompt * 2 + (bestSelection?.score ?? 0) * 0.25
+    let score = templateBonus + editDefault + existingBonus + evidenceBonus + availability + familyPrompt * 2 + (bestSelection?.score ?? 0) * 0.25
+    const acceleration = accelerationOf.get(candidate.id) ?? null
     const reasons = []
     if (requestedFamily) reasons.push(`用户指定 ${family} 系列，已锁定系列并使用可用同系列骨干。`)
     else if (input.editSource) reasons.push(`原图编辑选择可用编辑系列 ${family}。`)
@@ -545,7 +622,7 @@ export function chooseFamilyPlan({
         bestSelection.metadata?.authorHit ? '精确作者资料' : '',
         bestSelection.metadata?.triggerHits?.length ? '触发词' : '',
       ].filter(Boolean)
-      reasons.push(`所选可用组合没有可直接复用的实测正例；当前需求明确命中${signals.join('、') || '可用模型资料'}，已选入 1 个同系列可用 LoRA，${bestSelection.metadata?.strengthReason || '强度取中性默认'}，不代表已验证正例。`)
+      reasons.push(`所选可用组合没有可直接复用的实测正例；当前需求明确命中${signals.join('、') || '可用模型资料'}，已选入 1 个同系列可用 LoRA（未验证），${bestSelection.metadata?.strengthReason || '强度取中性默认'}，不代表已验证正例。`)
     } else if (bestSelection?.selection?.loras?.length) {
       reasons.push(`复用与当前需求相关的历史正例组合（${bestSelection.selection.loras.length} 个同系列 LoRA），强度原样来自该已核验选择。`)
     } else if (bestSelection?.hasEvidence) {
@@ -565,6 +642,26 @@ export function chooseFamilyPlan({
         : 'MOSS 原生 Turbo 底模复用同系列骨干；步数和其他可证实参数沿用骨干，不按名称推定。')
     }
     if (input.editSource) reasons.push('编辑原图仅使用受信来源编号，提交前再换取临时上传文件名。')
+    // 冷启动只有这一条路径：候选已经排除被点踩的底模与反例 LoRA，这里把"未验证"
+    // 的推荐原样带出去，供计划展示与后续降级说明使用（不再由 studio 另算一份）。
+    const coldStart = bestSelection?.coldMetadata && bestSelection.selection?.loras?.length
+      ? bestSelection.selection.loras.map(lora => {
+        const model = byId.get(lora.id)
+        const hits = []
+        if (bestSelection.metadata?.nameHit) hits.push('名称')
+        if (bestSelection.metadata?.authorHit) hits.push('精确作者资料')
+        if (bestSelection.metadata?.triggerHits?.length) hits.push('触发词')
+        return {
+          id: lora.id,
+          name: typeof model?.name === 'string' ? model.name : '',
+          strength: lora.strength,
+          evidence: hits.length ? hits : ['可用模型资料'],
+          verified: false,
+          unverified: true,
+          reason: bestSelection.metadata?.strengthReason || '冷启动推荐取中性默认强度（未验证）。',
+        }
+      })
+      : []
     ranked.push({
       family,
       workflow: candidate.id,
@@ -572,6 +669,11 @@ export function chooseFamilyPlan({
       selection: bestSelection?.selection ?? null,
       baseId: bestSelection?.actualBaseId ?? candidate.baseModel?.id ?? null,
       source: bestSelection?.source ?? 'default',
+      accelerated: acceleration?.accelerated === true,
+      acceleration: acceleration?.acceleration ?? '原生工作流',
+      steps: acceleration?.steps ?? null,
+      unverified: bestSelection?.unverified === true || bestSelection?.coldMetadata === true,
+      ...(coldStart.length ? {coldStart} : {}),
       reasons,
       summary,
       score,

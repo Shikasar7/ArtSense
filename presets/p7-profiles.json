@@ -25,7 +25,7 @@
   },
   {
     "id": "06f85a624f34938f39eb92099a77d8211baecd86fa5729c05387b36f308e2169",
-    "name": "krea2/krea2-Cc-天魔-身材.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "元数据",
@@ -61,7 +61,7 @@
   },
   {
     "id": "0abaf55727cfb0104d7954fa62baaf94bd0a56fe116558c1b5233db5e66bd1c0",
-    "name": "moss/bust_shape_v5_000001000.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "moss",
     "level": "结构推断",
@@ -97,7 +97,7 @@
   },
   {
     "id": "1aefbe978371897d2faacd42cb781a3950547e44a2a7cf6d9af962a6b515c0a4",
-    "name": "Krea/si_(wooupp)_000001000.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "元数据",
@@ -109,7 +109,7 @@
   },
   {
     "id": "1d3e8e03c256e48e241f2d4ff9a23a6f2185b5d35b9359771d3865504923ebab",
-    "name": "moss/moss_context_detaile_tweaker_20261018_rank2（-0.75-0.75）.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "moss",
     "level": "结构推断",
@@ -121,7 +121,7 @@
   },
   {
     "id": "1e8a3daeee59893d626da3abc2cdbac84786738069b58d23a2cec357ecd0ee26",
-    "name": "krea2/krea2-Cc-MJ-影视柔光.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "元数据",
@@ -733,7 +733,7 @@
   },
   {
     "id": "a7c4936fca171cadbdc5b97c2315da7810d5fd68e6a4deffb3813074ee9e0a6f",
-    "name": "krea2/krea2-Cc-MJ-风格滤镜.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "元数据",
@@ -769,7 +769,7 @@
   },
   {
     "id": "affc6e57683ec14225148d678db8896ba17e00335ea23dbefdf87f730b0a531f",
-    "name": "krea2/krea2-Cc风情万种-风格.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "结构推断",
@@ -829,7 +829,7 @@
   },
   {
     "id": "b993b42d9e759975772d23fd37ccd613bbb5a5045f30171f11e748a46d752469",
-    "name": "moss/moss_age_silder_rank2（-1-1）.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "moss",
     "level": "结构推断",
@@ -1009,7 +1009,7 @@
   },
   {
     "id": "e62400fd3215337e17f260ac80cb5f5dac42dd958ff115c31cb7d7321e11cb05",
-    "name": "moss/Moss_SFT_Edit_A2R_v1_000006000.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "moss",
     "level": "结构推断",
@@ -1153,7 +1153,7 @@
   },
   {
     "id": "fbb4c469817889933cf60da52c3b9423c1fe7d0d8145434a4756bb2b27977800",
-    "name": "krea2/krea2-Cc风情万种-人像.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "元数据",
@@ -1165,7 +1165,7 @@
   },
   {
     "id": "fc641447eb963f9c15fbf65ed6566fc975c8e20a0c7f0d97abe634dcc0fd74af",
-    "name": "krea2/krea2-Cc-Ins风-人像.safetensors",
+    "name": "",
     "kind": "lora",
     "family": "krea2",
     "level": "元数据",

@@ -310,13 +310,55 @@ function feedbackFrom({ job, image, history } = {}) {
   return note ? `${verdict}: ${note}` : verdict
 }
 
-function safeBase(directory) {
-  if (typeof directory !== 'string' || !directory || directory.includes('\0') || CONTROL.test(directory)) return null
+/**
+ * 作品目录的唯一裁决入口。
+ *
+ * 策略：**拒绝符号链接 / junction**，并给出明确原因。理由与安全属性：
+ * 旧代码里设置页自检用 `statSync`（跟随链接）判 `ok:true`，而扫描用 `lstatSync`
+ * 直接否决，于是「添加 junction 作品目录」在设置页显示正常、实际扫出 0 张图。
+ * 两边改为同一条规则后不会再出现这种自相矛盾。
+ *
+ * 选「拒绝」而不是「跟随但校验真实路径」是因为扫描侧还要枚举子目录、读 sidecar、
+ * 按 root 归属分类；允许链接会让「一个文件属于哪个 root」依赖真实路径归并，
+ * 配置根一旦是链接，`roots` 里的 dir 与实际文件路径不再同源，`configuredSpecFor`
+ * 的归属判断会漂移。拒绝链接让「配置里的 dir == 实际扫描的 dir」始终成立，
+ * 链接因此无法把扫描带出任何已配置根（no path escape）。
+ */
+export function galleryDirectoryStatus(directory) {
+  if (typeof directory !== 'string' || !directory || directory.includes('\0') || CONTROL.test(directory)) {
+    return { ok: false, reason: '目录路径为空或含非法字符' }
+  }
   const lexical = path.resolve(directory)
-  if (lexical.length > LIMITS.path || isExcludedPath(lexical)) return null
+  if (lexical.length > LIMITS.path) return { ok: false, reason: '目录路径过长' }
+  if (isExcludedPath(lexical)) return { ok: false, reason: '该目录属于排除项（隐藏目录、回收站或临时目录）' }
   try {
     const stat = fs.lstatSync(lexical)
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return null
+    if (stat.isSymbolicLink() || isLinkedPath(lexical)) {
+      return { ok: false, reason: '不支持符号链接或 junction 作品目录，请改为直接选择真实目录' }
+    }
+    if (!stat.isDirectory()) return { ok: false, reason: '不是文件夹' }
+    return { ok: true, dir: lexical }
+  } catch {
+    return { ok: false, reason: '目录不存在或无法访问' }
+  }
+}
+
+// Windows 的 junction 在 Node 里 `lstat` 表现为符号链接；上面的判断已覆盖。
+// 这里保留一个显式入口，方便自检与扫描共用同一套判定。
+function isLinkedPath(target) {
+  try {
+    const stat = fs.lstatSync(target)
+    return stat.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+function safeBase(directory) {
+  const status = galleryDirectoryStatus(directory)
+  if (!status.ok) return null
+  const lexical = status.dir
+  try {
     return { lexical, real: fs.realpathSync.native(lexical) }
   } catch {
     return null

@@ -298,3 +298,21 @@
     color: HighlightText;
   }
 }
+
+/* Batch 4：服务状态失败弹窗 + 失败任务卡片 + 失败缩略图 */
+.cb-service-backdrop{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:#11182766;backdrop-filter:blur(2px)}
+.cb-service-dialog{width:min(420px,100%);display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--line,#dce2eb);border-radius:14px;background:var(--panel,#fff);color:var(--text,#17181c);box-shadow:0 18px 48px #0f172a2e}
+.cb-service-dialog h2{margin:0;font-size:16px;line-height:1.4}
+.cb-service-dialog p{margin:0;color:var(--muted,#62656f);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.cb-service-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:4px}
+.cb-service-dialog-actions button{min-height:34px;padding:6px 14px;border:1px solid var(--line,#dce2eb);border-radius:9px;background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer}
+.cb-service-dialog-actions button:hover{border-color:var(--accent,#315bce);color:var(--accent,#315bce)}
+.cb-service-dialog-actions .cb-service-primary{border-color:transparent;background:var(--accent,#315bce);color:#fff;font-weight:600}
+.c-viewer-failure{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:100%;max-width:560px;margin:auto;padding:28px 20px;text-align:center;color:var(--text,#17181c)}
+.c-viewer-failure-icon{display:inline-flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:50%;background:#fbe7e7;color:#8f2626}
+.c-viewer-failure strong{font-size:16px}
+.c-viewer-failure p{display:flex;gap:8px;max-width:100%;margin:0;text-align:left;color:var(--muted,#62656f);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.c-viewer-failure p span{flex:none;padding:1px 8px;border-radius:999px;background:var(--soft,#f5f7fa);color:var(--text,#17181c);font-size:11px;line-height:1.7}
+.c-thumb-unavailable.is-failed{color:#8f2626;background:#fbe7e7}
+:root[data-theme=dark] .cb-service-dialog{background:#1c2028;border-color:#343c49;color:#edf1f7}
+:root[data-theme=dark] .c-viewer-failure-icon,:root[data-theme=dark] .c-thumb-unavailable.is-failed{background:#422428;color:#ffd0d0}
