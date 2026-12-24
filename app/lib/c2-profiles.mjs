@@ -716,9 +716,10 @@ export function buildProfiles({ templates, models, successfulJobs = [], adapt = 
       samplerStepValue,
       successfulJobs: successfulIndex.get(`${id}\0${hash}`) ?? [],
     })
+    // 已适配成本机版本的模板，图里就是真正要提交的步数，不再按系列表推算。
     const steps = steppedProfile({
       family: base.family,
-      accelerated: acceleration.accelerated === true,
+      accelerated: acceleration.accelerated === true || template.localized === true,
       graphSteps: graphStepValue,
       slotSteps,
     }).steps

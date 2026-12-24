@@ -1,7 +1,7 @@
 // Shared family planning helpers. This module is pure: it never uploads, loads
 // models or exposes model file names. Templates and model profiles are data.
 
-import { modelRoleOfName } from './b2-lora-adapt.mjs'
+import { isTurboBaseName, modelRoleOfName } from './b2-lora-adapt.mjs'
 
 export const FAMILY_NAMES = Object.freeze(['krea2', 'moss', 'qwen', 'fibo2'])
 export const FAMILY_INPUT_PLACEHOLDER = 'studio23-input.png'
@@ -69,10 +69,7 @@ export function isNativeTurboBase(model) {
   if (!isRecord(model) || model.kind !== 'base') return false
   const tags = Array.isArray(model.tags) ? model.tags : []
   if (tags.some(tag => typeof tag === 'string' && /(?:^|[^a-z0-9])(?:native[-_ ]?)?turbo(?=$|[^a-z0-9])/i.test(tag.trim()))) return true
-  if (typeof model.name !== 'string') return false
-  const name = normalName(model.name).toLowerCase()
-  const base = name.slice(name.lastIndexOf('/') + 1)
-  return /(?:^|[^a-z0-9])turbo(?=$|[^a-z0-9])/.test(base)
+  return isTurboBaseName(model.name)
 }
 
 export function isMossNativeTurboBase(model) {

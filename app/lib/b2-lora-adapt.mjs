@@ -16,7 +16,8 @@ export const BASE_CLASSES = Object.freeze(['CheckpointLoaderSimple', 'UNETLoader
 // plain base-model step count.
 export const FAMILY_STEP_PROFILE = Object.freeze({
   krea2: Object.freeze({accelerated: 4, regular: 20}),
-  moss: Object.freeze({accelerated: 8, regular: 24}),
+  // 模板为 8 步加速 LoRA 设的 CFG 是 1；不加速时 MOSS 需要正常引导，否则画面发灰、有重影。
+  moss: Object.freeze({accelerated: 8, regular: 24, regularCfg: 2.5}),
   qwen: Object.freeze({accelerated: 4, regular: 20}),
   fibo2: Object.freeze({accelerated: 4, regular: 20}),
 })
@@ -29,9 +30,10 @@ export const ROLE_LABELS = Object.freeze({
 })
 
 const ACCELERATOR_NAME = /(?:accelerat|4[-_ ]?steps?|8[-_ ]?steps?|turbo|lightning|hyper|lcm|dmd2?|pcm|tcd|distill|speed[-_ ]?lora|加速)/i
-const TURBO_BASE_NAME = /(?:^|[^a-z0-9])turbo(?=$|[^a-z0-9])/i
+// 认 krea2_turbo、krea2turbo、krea2Turbo、KREA2_TURBO，不认 turbocharged 这类普通单词。
+const TURBO_BASE_NAME = /(?:^|[^A-Za-z])[Tt]urbo(?![a-z])|[a-z]Turbo(?![a-z])|(?:^|[^A-Za-z])TURBO(?![A-Za-z])/
 const VAE_NAME = /vae/i
-const CLIP_NAME = /clip|text[-_ ]?encoder|(?:^|[^a-z0-9])t5(?:[^a-z0-9]|$)|umt5|qwen3[._-]?(?:vl|[0-9])|gemma|llm/i
+const CLIP_NAME = /clip|text[-_ ]?encoder|(?:^|[^a-z0-9])t5(?:[^a-z0-9]|$)|umt5|qwen[._-]?(?:2[._]5[._-]?vl|3[._-]?(?:vl|[0-9]))|gemma|llm/i
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 
 function isRecord(value) {
@@ -522,6 +524,153 @@ export function modelRoleOfName(name) {
   return 'base'
 }
 
+// ---------------------------------------------------------------------------
+// 文本编码器与 VAE：认"是哪一个模型"，不认具体文件名
+// ---------------------------------------------------------------------------
+
+// 只描述精度、量化或打包方式的词，与"是哪个模型"无关。
+const PACKAGING_WORDS = /(?:^|[-_ .])(?:fp(?:8|16|32)|bf16|f16|f32|int(?:4|8)|nf4|nvfp4|awq|gptq|gguf|q\d(?:_[a-z0-9]+)*|e4m3fn|e5m2|scaled|convrot|mixed|comfyui|pruned)(?=$|[-_ .])/gi
+
+function stemOf(name) {
+  return leafName(name).replace(/\.(?:safetensors|sft|gguf|ckpt|pth?|bin)$/i, '').toLowerCase()
+}
+
+/** 同名系列里的向量、重排、视觉投影模型，不能拿来编码提示词。 */
+function notAnEncoder(name) {
+  return /embed|rerank|mmproj|lora/.test(stemOf(name))
+}
+
+/**
+ * 从文件名读出文本编码器的型号与大小，例如：
+ *   Huihui-Qwen3-VL-4B-Instruct-abliterated-int8 → qwen3-vl 4b
+ *   qwen3vl_4b_fp8_scaled                        → qwen3-vl 4b
+ *   qwen3.5_9b_int8_convrot                      → qwen3.5 9b
+ * 编码器与底模的条件维度绑定，型号或大小不同就不能互换，所以读不全就返回空串。
+ */
+function encoderSignature(name) {
+  const stem = stemOf(name)
+  if (notAnEncoder(name)) return ''
+  const qwen = /(?:^|[^a-z0-9])qwen[-_ .]?(\d)(?:[-_ .](\d)(?![\db]))?[-_ .]?(vl)?(?=$|[^a-z])/.exec(stem)
+  if (!qwen) return ''
+  const size = /(?:^|[^a-z0-9.])0*(\d+(?:\.\d+)?)b(?=$|[^a-z0-9])/.exec(stem.slice(qwen.index + qwen[0].length))
+  if (!size) return ''
+  return `qwen${qwen[1]}${qwen[2] ? `.${qwen[2]}` : ''}${qwen[3] ? '-vl' : ''} ${size[1]}b`
+}
+
+const KNOWN_VAE = /^(?:qwenimage|flux|wan|hunyuan|minimax|cosmos|ltx|sdxl|sd\d)/
+
+/**
+ * VAE 去掉 "vae" 与打包方式后剩下的就是型号：qwen_image_2.1_vae_bf16 → qwenimage21。
+ * 认不出是哪一家的名字（如 my_vae）返回空串。
+ */
+function vaeSignature(name) {
+  let stem = stemOf(name)
+  for (let previous = ''; previous !== stem;) {
+    previous = stem
+    stem = stem.replace(PACKAGING_WORDS, '')
+  }
+  const signature = stem.replace(/vae/g, '').replace(/[^a-z0-9]/g, '')
+  return KNOWN_VAE.test(signature) ? signature : ''
+}
+
+export function componentSignature(role, name) {
+  if (typeof name !== 'string' || !name) return ''
+  if (role === 'clip') return encoderSignature(name)
+  if (role === 'vae') return vaeSignature(name)
+  return ''
+}
+
+/** 给人看的型号，例如 "Qwen3-VL 4B"；读不出来时返回空串。 */
+function componentLabel(role, name) {
+  const signature = componentSignature(role, name)
+  if (role === 'clip') {
+    return signature.replace('qwen', 'Qwen').replace('-vl', '-VL').replace(/b$/, 'B')
+  }
+  return signature ? leafName(name).replace(/\.[a-z]+$/i, '') : ''
+}
+
+const COMPONENT_LOADERS = Object.freeze({
+  clip: Object.freeze(['CLIPLoader', 'clip_name']),
+  vae: Object.freeze(['VAELoader', 'vae_name']),
+})
+
+/**
+ * 从 ComfyUI `/object_info` 读出它真正能加载的文本编码器与 VAE。
+ * 拿不到某一类时该类为 null，调用方退回本机模型档案。
+ */
+export function comfyComponents(objectInfo) {
+  const listOf = ([classType, field]) => {
+    const spec = isRecord(objectInfo) ? objectInfo[classType]?.input?.required?.[field] : undefined
+    if (!Array.isArray(spec)) return null
+    // 旧写法 [[...文件名], {...}]；新写法 ["COMBO", {options: [...]}]。
+    const options = Array.isArray(spec[0]) ? spec[0] : spec[1]?.options
+    if (!Array.isArray(options)) return null
+    return options.filter(item => safeFileName(item)).map(normalName)
+  }
+  return {clip: listOf(COMPONENT_LOADERS.clip), vae: listOf(COMPONENT_LOADERS.vae)}
+}
+
+/**
+ * 给模板引用的编码器 / VAE 找本机对应文件。
+ *
+ * 名单优先用 ComfyUI 自己报告的可选项（`components`）：那是提交时的唯一裁决，
+ * 用户也就不必再把 text_encoders、vae 登记成模型目录；ComfyUI 没连上时才退回
+ * 已扫描的模型档案。匹配顺序是完整路径相同 → 文件名相同 → 型号与大小相同，
+ * 都没有时，再看档案里有没有归在同一系列、但文件名看不出型号的（用户自己起的名字）。
+ * 除此之外一律算缺失：错的编码器比没有编码器更难排查。
+ */
+function chooseComponent({role, current, family, models, components}) {
+  const listed = Array.isArray(components?.[role]) ? components[role].map(normalName) : null
+  const names = (listed ?? models
+    .filter(model => model.kind === 'base' && safeFileName(model.name) && modelRoleOfName(model.name) === role)
+    .map(model => normalName(model.name))).filter(name => role !== 'clip' || !notAnEncoder(name))
+  const wanted = normalName(current)
+  if (names.includes(wanted)) return wanted
+  const sorted = [...new Set(names)].sort((left, right) => left.localeCompare(right))
+  const leaf = leafName(wanted).toLowerCase()
+  const sameLeaf = sorted.find(name => leafName(name).toLowerCase() === leaf)
+  if (sameLeaf) return sameLeaf
+  const signature = componentSignature(role, wanted)
+  if (!signature) return candidateNames(models, family, role, 'base', current).find(name => names.includes(name)) ?? null
+  const sameModel = sorted.find(name => componentSignature(role, name) === signature)
+  if (sameModel) return sameModel
+  const own = new Set(models.filter(model => model.kind === 'base' && family && model.family === family)
+    .map(model => normalName(model.name)))
+  return sorted.find(name => own.has(name) && modelRoleOfName(name) === role && !componentSignature(role, name)) ?? null
+}
+
+/** 图里唯一的编码器 / VAE 换成本机文件（就地修改）；没有唯一的加载节点时返回 null。 */
+function bindComponent(graph, role, {family, models, components}) {
+  const [classType, field] = COMPONENT_LOADERS[role]
+  const loaders = Object.entries(graph).filter(([, node]) => isRecord(node) && node.class_type === classType)
+  if (loaders.length !== 1) return null
+  const [nodeId, node] = loaders[0]
+  const from = typeof node.inputs?.[field] === 'string' ? node.inputs[field] : ''
+  const to = chooseComponent({role, current: from, family, models, components})
+  if (!to) {
+    // ComfyUI 没连上、档案里也没有登记过这类文件：无从核对，不等于缺失。
+    const unverified = !Array.isArray(components?.[role]) && !models.some(model => model.kind === 'base' && modelRoleOfName(model.name) === role)
+    return {missing: {role, name: from, alternatives: [], ...(unverified ? {unverified: true} : {})}}
+  }
+  if (normalName(from) === to) return {}
+  node.inputs[field] = to
+  return {change: {role, nodeId, field, from, to}}
+}
+
+/**
+ * 提交前的最后一次核对：规划时 ComfyUI 可能还没启动，这时才拿得到它的可选列表。
+ */
+export function bindComponents({workflow, slots = [], family, models = [], components = null} = {}) {
+  const graph = structuredClone(workflow)
+  const results = Object.keys(COMPONENT_LOADERS)
+    .map(role => bindComponent(graph, role, {family, models: publicModelList(models), components})).filter(Boolean)
+  return {
+    workflow: graph,
+    slots: retargetSlots(slots, results.flatMap(item => item.change ?? [])),
+    missing: results.flatMap(item => item.missing ?? []),
+  }
+}
+
 function publicModelList(models) {
   if (!Array.isArray(models)) return []
   return models.filter(model => isRecord(model) && typeof model.name === 'string' && model.name
@@ -584,7 +733,29 @@ function preferred(candidates, current) {
   if (!candidates.length) return null
   const wanted = normalName(current)
   const exact = candidates.find(name => name === wanted)
-  return exact ?? candidates[0]
+  // 同一个文件换了子目录，仍然是同一个文件。
+  const sameLeaf = candidates.find(name => leafName(name).toLowerCase() === leafName(wanted).toLowerCase())
+  return exact ?? sameLeaf ?? candidates[0]
+}
+
+/** 本机有没有装这个系列的加速 LoRA。 */
+export function hasInstalledAccelerator(models, family) {
+  return publicModelList(models).some(model => model.kind === 'lora' && model.family === family && isAcceleratorModel(model))
+}
+
+/**
+ * 模板原底模不在本机时该用哪一个。规划、提交与网页档案都按这个顺序选，不会各选各的：
+ * 完整路径相同 → 文件名相同 → 改图专用与否和模板一致 → Turbo 与否合适 → 按名字。
+ * 装了加速 LoRA 时优先普通底模（加速由 LoRA 负责），没装时优先与模板同类。
+ */
+export function rankBaseNames(names, templateName, {acceleratorInstalled = false} = {}) {
+  const wanted = normalName(templateName)
+  const isEdit = name => /(?:^|[^a-z0-9])edit(?=$|[^a-z0-9])/i.test(leafName(name))
+  const wantTurbo = !acceleratorInstalled && isTurboBaseName(wanted)
+  const penalty = name => (normalName(name) === wanted ? 0
+    : leafName(name).toLowerCase() === leafName(wanted).toLowerCase() ? 1
+      : 2 + 2 * Number(isEdit(name) !== isEdit(wanted)) + Number(isTurboBaseName(name) !== wantTurbo))
+  return [...names].sort((left, right) => penalty(left) - penalty(right) || left.localeCompare(right))
 }
 
 /**
@@ -604,8 +775,11 @@ function loraFileFields(node) {
  * Bind the workflow's loader files to what the local archive actually has,
  * scoped to one architecture. Only unambiguous same-role candidates are used;
  * anything that cannot be resolved is reported as missing instead of guessed.
+ *
+ * `components` 是 comfyComponents() 的结果；`baseName` 是已经选定的底模
+ * （用户锁定，或自动规划选中），给出时直接使用，不再另挑一个。
  */
-export function bindArchitectureModels({workflow, family, models: modelsInput} = {}) {
+export function bindArchitectureModels({workflow, family, models: modelsInput, components = null, baseName = ''} = {}) {
   if (!isRecord(workflow)) throw Error('工作流图无效，无法按架构绑定模型')
   const models = publicModelList(modelsInput)
   const graph = structuredClone(workflow)
@@ -666,8 +840,10 @@ export function bindArchitectureModels({workflow, family, models: modelsInput} =
 
   const base = findBaseNode(graph)
   if (base) {
-    const candidates = candidateNames(models, family, 'base', 'base')
-    const chosen = preferred(candidates, base.name)
+    const candidates = rankBaseNames(candidateNames(models, family, 'base', 'base'), base.name, {
+      acceleratorInstalled: hasInstalledAccelerator(models, family),
+    })
+    const chosen = baseName ? normalName(baseName) : candidates[0]
     if (!chosen) {
       missing.push({role: 'base', name: base.name, alternatives: []})
     } else if (normalName(base.name) !== chosen) {
@@ -676,30 +852,10 @@ export function bindArchitectureModels({workflow, family, models: modelsInput} =
     }
   }
 
-  const clips = Object.entries(graph).filter(([, node]) => isRecord(node) && node.class_type === 'CLIPLoader')
-  if (clips.length === 1) {
-    const [id, node] = clips[0]
-    const current = typeof node.inputs?.clip_name === 'string' ? node.inputs.clip_name : ''
-    const candidates = candidateNames(models, family, 'clip', 'base', current)
-    const chosen = preferred(candidates, current)
-    if (!chosen) missing.push({role: 'clip', name: current, alternatives: []})
-    else if (normalName(current) !== chosen) {
-      graph[id].inputs.clip_name = chosen
-      changes.push({role: 'clip', nodeId: id, field: 'clip_name', from: current, to: chosen, ...sharedNote('clip', chosen)})
-    }
-  }
-
-  const vaes = Object.entries(graph).filter(([, node]) => isRecord(node) && node.class_type === 'VAELoader')
-  if (vaes.length === 1) {
-    const [id, node] = vaes[0]
-    const current = typeof node.inputs?.vae_name === 'string' ? node.inputs.vae_name : ''
-    const candidates = candidateNames(models, family, 'vae', 'base', current)
-    const chosen = preferred(candidates, current)
-    if (!chosen) missing.push({role: 'vae', name: current, alternatives: []})
-    else if (normalName(current) !== chosen) {
-      graph[id].inputs.vae_name = chosen
-      changes.push({role: 'vae', nodeId: id, field: 'vae_name', from: current, to: chosen, ...sharedNote('vae', chosen)})
-    }
+  for (const role of Object.keys(COMPONENT_LOADERS)) {
+    const bound = bindComponent(graph, role, {family, models, components})
+    if (bound?.missing) missing.push(bound.missing)
+    if (bound?.change) changes.push({...bound.change, ...sharedNote(role, bound.change.to)})
   }
 
   const acceleratorCandidates = models
@@ -743,6 +899,14 @@ export function describeMissingFiles(missing, models = [], options = {}) {
   for (const item of list) {
     const role = ROLE_LABELS[item.role] ?? '模型文件'
     const name = typeof item.name === 'string' && item.name ? leafName(item.name) : ''
+    if (COMPONENT_LOADERS[item.role]) {
+      const need = componentLabel(item.role, item.name)
+      const folder = item.role === 'clip' ? 'text_encoders' : 'vae'
+      const gap = /^[A-Za-z]/.test(role) ? ' ' : ''
+      parts.push(`缺少${gap}${role}${name ? `「${name}」` : ''}，本机暂无同类可用文件${need ? `（需要 ${need}）` : ''}；`
+        + `请先启动 ComfyUI，并确认文件在它的 ${folder} 目录里`)
+      continue
+    }
     let alternatives = Array.isArray(item.alternatives)
       ? item.alternatives.filter(alt => typeof alt === 'string' && alt).map(leafName)
       : []
@@ -780,7 +944,14 @@ export function graphLoraRows(graph) {
       rows.push({node: id, name, enabled: true, strength: Number(node.inputs.strength_model)})
       continue
     }
-    if (node.class_type === LEGACY_LORA_CLASS) continue
+    if (node.class_type === LEGACY_LORA_CLASS && node.inputs.total_switch === true) {
+      const count = Number.isInteger(node.inputs.lora_count) ? Math.min(10, node.inputs.lora_count) : 0
+      for (let index = 1; index <= count; index += 1) {
+        const name = node.inputs[`lora_name_${index}`]
+        if (node.inputs[`lora_switch_${index}`] !== true || typeof name !== 'string' || !name || /^none$/i.test(name)) continue
+        rows.push({node: id, name, enabled: true, strength: Number(node.inputs[`strength_model_${index}`])})
+      }
+    }
   }
   return rows
 }
@@ -840,16 +1011,50 @@ function stepSlotOf(slots) {
 }
 
 /**
+ * 把 adaptiveSteps 的结论写进图和槽位默认值（就地修改 `workflow`）。
+ *
+ * The graph itself must carry the chosen count: a fallback that only edits the
+ * slot table would still submit the accelerated 4 steps, and the reverse is
+ * true for a slot default that overrides the graph at submit time.
+ */
+export function settleSampling({workflow, slots = [], family, decision}) {
+  const stepSlot = stepSlotOf(slots)
+  let settled = stepSlot && stepSlot.default !== decision.steps
+    ? slots.map(slot => (slot === stepSlot ? {...slot, default: decision.steps} : slot))
+    : slots
+  const stepsNodes = applyStepsToGraph(workflow, decision.steps)
+  const cfg = decision.accelerated ? undefined : FAMILY_STEP_PROFILE[family]?.regularCfg
+  if (cfg !== undefined) {
+    const binds = new Set()
+    for (const [id, node] of Object.entries(workflow)) {
+      if (!isRecord(node) || !SAMPLER_CLASSES.has(node.class_type) || node.inputs?.cfg !== 1) continue
+      node.inputs.cfg = cfg
+      binds.add(`${id}.inputs.cfg`)
+    }
+    settled = settled.map(slot => ([slot?.bind].flat().some(bind => binds.has(bind)) ? {...slot, default: cfg} : slot))
+  }
+  return {slots: settled, stepsSlot: stepSlot?.name ?? null, stepsNodes}
+}
+
+/**
  * One-stop adaptation used by the planner: bind the template to the local
  * model files of the same architecture, retarget the matching template slots,
  * choose the LoRA-appropriate step count and report what is missing.
  */
-export function adaptWorkflow({workflow, slots = [], family, models = [], requestedSteps} = {}) {
+export function adaptWorkflow({workflow, slots = [], family, models = [], requestedSteps, components = null, baseName = ''} = {}) {
   if (!isRecord(workflow)) throw Error('工作流图无效，无法按架构适配')
-  const binding = bindArchitectureModels({workflow, family, models})
+  const templateBase = findBaseNode(workflow)
+  const binding = bindArchitectureModels({workflow, family, models, components, baseName})
   const nextSlots = retargetSlots(slots, binding.changes)
   const base = findBaseNode(binding.workflow)
-  const rows = graphLoraRows(binding.workflow)
+  const allRows = graphLoraRows(binding.workflow)
+  // MOSS 模板的原底模是普通版，靠 8 步 LoRA 加速；换成 MOSS Turbo 后再叠就是重复加速，
+  // 由调用方去掉。Krea2 模板本来就是"Turbo 底模 + 4 步 LoRA"，换同类底模仍保留。
+  const baseReplaced = !!base && normalName(base.name) !== normalName(templateBase?.name)
+  const redundantAccelerators = family === 'moss' && baseReplaced && isTurboBaseName(base.name)
+    ? allRows.filter(row => row.enabled !== false && isAcceleratorName(row.name)).map(row => row.name)
+    : []
+  const rows = allRows.filter(row => !redundantAccelerators.includes(row.name))
   const decision = adaptiveSteps({
     family,
     rows,
@@ -861,14 +1066,10 @@ export function adaptWorkflow({workflow, slots = [], family, models = [], reques
     // file is reported below.
     verifiedOnly: binding.missing.some(item => item.role === 'accelerator'),
   })
-  const stepSlot = stepSlotOf(nextSlots)
-  const finalSlots = stepSlot && stepSlot.default !== decision.steps
-    ? nextSlots.map(slot => (slot === stepSlot ? {...slot, default: decision.steps} : slot))
-    : nextSlots
-  // The graph itself must carry the chosen count: a fallback that only edits
-  // the slot table would still submit the accelerated 4 steps.
-  const stepsWritten = applyStepsToGraph(binding.workflow, decision.steps)
-  const missingMessage = describeMissingFiles(binding.missing, models, {family})
+  const settled = settleSampling({workflow: binding.workflow, slots: nextSlots, family, decision})
+  // 反正要去掉的加速件，缺不缺都不影响出图。
+  const missing = binding.missing.filter(item => !(item.role === 'accelerator' && redundantAccelerators.includes(item.name)))
+  const missingMessage = describeMissingFiles(missing.filter(item => !item.unverified), models, {family})
   const reasons = []
   if (binding.changes.length) {
     reasons.push(`已按 ${family ?? '当前'} 架构绑定本机模型：${binding.changes
@@ -876,20 +1077,55 @@ export function adaptWorkflow({workflow, slots = [], family, models = [], reques
       .join('、')}`)
   }
   reasons.push(decision.reason)
+  if (redundantAccelerators.length) {
+    reasons.push(`底模「${leafName(base.name)}」本身就是 Turbo，已去掉模板里的加速 LoRA，避免重复加速`)
+  }
   if (missingMessage) reasons.push(missingMessage)
+  if (missing.some(item => item.unverified)) reasons.push('ComfyUI 还没连上，文本编码器与 VAE 会在它启动后、提交前核对')
   return {
     workflow: binding.workflow,
-    slots: finalSlots,
+    slots: settled.slots,
     changes: binding.changes,
-    missing: binding.missing,
+    missing,
     missingMessage,
+    redundantAccelerators,
     steps: decision.steps,
     stepsAccelerated: decision.accelerated,
     stepsExplicit: decision.explicit,
-    stepsSlot: stepSlot?.name ?? null,
-    stepsNodes: stepsWritten,
+    stepsSlot: settled.stepsSlot,
+    stepsNodes: settled.stepsNodes,
     reasons,
   }
+}
+
+/**
+ * 把作者的模板变成"这台机器能直接提交"的模板：换上本机文件、定好步数，并剪掉
+ * 用不上的加速 LoRA（本机没有，或与 Turbo 底模重复）。规划提交与网页档案共用这一份。
+ *
+ * 剪除必须发生在绑定模型之前：留着它们，绑定器会当成"受保护但无法核对"的节点而
+ * 拒绝整个方案。`degraded` 表示少了本该有的加速件，已改用常规步数。
+ */
+export function localizeTemplate(options) {
+  const adaptation = adaptWorkflow(options)
+  const absent = adaptation.missing.filter(item => item.role === 'accelerator').map(item => item.name)
+  const trimmed = dropMissingAccelerators(adaptation.workflow, [...absent, ...adaptation.redundantAccelerators])
+  if (!trimmed.dropped.length) return {workflow: adaptation.workflow, slots: adaptation.slots, adaptation, degraded: false}
+  // 被剪掉的节点不再有参数槽位。重建链时节点编号会复用，编号还在但已换成另一个
+  // LoRA 的，旧槽位同样要去掉，否则提交时会把缺失的文件名又写回去。
+  const loraAt = (graph, id) => (graph[id]?.class_type === NATIVE_LORA_CLASS ? graph[id].inputs?.lora_name : null)
+  const slots = adaptation.slots.filter(slot => (slot?.bind === undefined ? [] : [slot.bind].flat()).every(bind => {
+    const id = String(bind).split('.')[0]
+    return Object.hasOwn(trimmed.workflow, id) && loraAt(trimmed.workflow, id) === loraAt(adaptation.workflow, id)
+  })).map(slot => {
+    // 旧堆栈模板是关开关而不是删节点：槽位默认值也要一起关，否则提交时又会打开。
+    const off = [slot?.bind].flat().some(bind => {
+      const [id, , field] = String(bind).split('.')
+      return /^lora_switch_\d+$/.test(field ?? '') && trimmed.workflow[id]?.inputs?.[field] === false
+        && adaptation.workflow[id]?.inputs?.[field] === true
+    })
+    return off ? {...slot, default: false} : slot
+  })
+  return {workflow: trimmed.workflow, slots, adaptation, degraded: absent.length > 0}
 }
 
 function resolvedFamilySteps(family) {

@@ -1531,10 +1531,10 @@ async function syncWaitQueue(client, promptId, registry) {
 export function resolveModelSeparators(workflow, info) {
   for (const node of Object.values(workflow)) {
     const cls = node.class_type;
-    if (!['JosiaLoraStack','LoraLoader','CheckpointLoaderSimple','UNETLoader'].includes(cls)) continue;
+    if (!['JosiaLoraStack','LoraLoader','CheckpointLoaderSimple','UNETLoader','CLIPLoader','VAELoader'].includes(cls)) continue;
     const schema = info?.[cls]?.input;
     for (const [field, value] of Object.entries(node.inputs ?? {})) {
-      if (!/^(?:ckpt_name|unet_name|lora_name(?:_\d+)?)$/.test(field) || typeof value !== 'string') continue;
+      if (!/^(?:ckpt_name|unet_name|clip_name|vae_name|lora_name(?:_\d+)?)$/.test(field) || typeof value !== 'string') continue;
       const spec = schema?.required?.[field] ?? schema?.optional?.[field];
       const options = Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options;
       if (!Array.isArray(options) || options.includes(value)) continue;

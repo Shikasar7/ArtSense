@@ -1,3 +1,4 @@
+import { FAMILY_STEP_PROFILE } from './b2-lora-adapt.mjs'
 import { bindSelection, inspectBindings } from './p2-binding.mjs'
 import {
   familyWorkflowFamily,
@@ -322,6 +323,8 @@ export function preflightAdaptedProfile({ profile, base, models = [], templates 
   if (!safety.ok) return safety
   const template = templatePreflight({ profile, target: base, models, templates })
   if (!template.ok) return template
+  // 骨干按普通底模定的步数不适用于 MOSS Turbo；提交时用的就是下面这组，网页要报同一个。
+  const turbo = isMossNativeTurboBase(base) && familyWorkflowFamily(profile.id) === 'moss' && profile.accelerated !== true
   const adapted = {
     ...structuredClone(profile),
     baseId: targetId,
@@ -332,6 +335,7 @@ export function preflightAdaptedProfile({ profile, base, models = [], templates 
     adaptation: 'same-family-template',
     sourceBaseId: profileBaseId,
     sourceBaseName: safeText(profile.baseName, 512),
+    ...(turbo ? { accelerated: true, steps: FAMILY_STEP_PROFILE.moss.accelerated, acceleration: '原生 Turbo 加速' } : {}),
   }
   return { ok: true, profile: adapted, reason: '同架构模板换底模预检通过' }
 }

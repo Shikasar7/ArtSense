@@ -81,7 +81,10 @@ export function handler(s,allowed,service=localService){
      if(typeof s.models!=='function')return reply(200,{models:[]})
      return reply(200,{models:s.models()})
     }
-    if(r==='c2-profiles')return reply(200,{profiles:s.c2Profiles()})
+    if(r==='c2-profiles'){
+     await s.refreshLoaderFiles?.()
+     return reply(200,{profiles:s.c2Profiles()})
+    }
     if(r==='catalog')return reply(200,{memory:!!s.prepare,projects:s.projects?.(),entries:s.entries(),sources:s.sources,presets:s.presets(),cards:true,cardEdit:true,references:true})
     if(r==='cards')return reply(200,q.has('id')?s.loadCard(q.get('id')):s.listCards())
     if(r==='browse')return reply(200,s.browse(q))
@@ -161,6 +164,8 @@ export function handler(s,allowed,service=localService){
    let bytes=0,parts=[]
    for await(const c of req){bytes+=c.length;if(bytes>96000)throw Error('内容太长');parts.push(c)}
    const data=JSON.parse(Buffer.concat(parts).toString())
+   // 规划与提交前先同步 ComfyUI 实际能加载的编码器与 VAE，用户无需再登记这两类目录。
+   const synced=action=>s.withLoaderFiles?s.withLoaderFiles(action):action()
    if(r==='reveal-image')return reply(200,await s.revealImage(data))
    if(r==='upscale')return reply(200,await s.upscale(data))
    if(r==='c2-enhance')return reply(200,await s.c2Enhance(data))
@@ -212,10 +217,12 @@ export function handler(s,allowed,service=localService){
       ||(revision.mask!==undefined&&revision.mask!==null&&revision.mask!=='')
      if(data.autoMask===true&&!manualMask){
       if(typeof s.prepareAuto!=='function')throw Error('自动选区服务未启用，请改用手动遮罩。')
+      // 自动选区会调用视觉 AI，只同步列表，不整条重试，免得重复计费。
+      await s.refreshLoaderFiles?.()
       return reply(200,await s.prepareAuto(data))
      }
     }
-    return reply(200,s.prepare(data))
+    return reply(200,await synced(()=>s.prepare(data)))
    }
    if(r==='review')return reply(200,s.review(data))
    if(r==='reconcile')return reply(200,await s.reconcile(data))
@@ -246,14 +253,14 @@ export function handler(s,allowed,service=localService){
    if(data.loras!==undefined&&data.modelSelection!==undefined)throw Error('手动 LoRA 修改不能与模型档案锁定同时提交')
    const names=!data.planId&&data.loras?.length?await listLoras():undefined
    if(r==='preview'){
-    const p=s.preflight(data,names),{args,recipe,loras,decision}=p
+    const p=await synced(()=>s.preflight(data,names)),{args,recipe,loras,decision}=p
     // With models disabled and no selection there is no P2 preview protocol.
     // Keep the exact P1 four-field response in that case.
     if(!p.modelProtocol)return reply(200,{args,recipe,loras,decision,...(decision?.category?{category:decision.category}:{})})
     const {modelSelection,modelApplied,modelReasons,modelChanges}=p
     return reply(200,{args,recipe,loras,decision,modelSelection,modelApplied,modelReasons,modelChanges,...(decision?.category?{category:decision.category}:{})})
    }
-   if(r==='generate')return reply(202,s.start(data,names))
+   if(r==='generate')return reply(202,await synced(()=>s.start(data,names)))
    if(r==='select')return reply(200,s.select(data))
    return reply(404,{error:'未知操作'})
   }catch(e){reply(400,{error:e.message})}

@@ -1847,7 +1847,14 @@
       return runtime.policyError;
     }
     try {
-      var result = policy.resolve(policyArgs(forcedWorkflow));
+      var args = policyArgs(forcedWorkflow);
+      var result = policy.resolve(args);
+      // S.base 默认是模型清单里的第一个底模，不是用户选的。它没有可用的工作流时改由参数
+      // 建议器另挑；否则全新安装的机器会停在"没有满足锁定条件的安全工作流"。
+      if (args.baseId && !args.locks.base && !(result && result.workflow)) {
+        var other = policy.resolve(Object.assign({}, args, { baseId: "" }));
+        if (other && other.workflow) result = other;
+      }
       var meta = applyPolicyResult(result);
       runtime.lastPolicy = {
         baseId: cleanLine(result && result.baseId, 160) || baseIdForName(S.base),

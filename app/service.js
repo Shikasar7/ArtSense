@@ -345,6 +345,7 @@ export function createOnboardingTools({
  service=null,
  modelList=()=>[],
  workflowClasses=null,
+ familyReadiness=null,
  comfyUrl,
  onModelDirsChanged,
  onGalleryDirsChanged
@@ -549,6 +550,7 @@ export function createOnboardingTools({
     hint:status?.canStart?'将用本机或自定义命令拉起 ComfyUI':'先在终端手动启动 ComfyUI，或设置 COMFYUI_START_CMD 后重试'},
   })
 
+  let objectInfo=null
   if(!online){
    items.push({
     key:'nodes',title:'节点',status:'unknown',ok:false,
@@ -557,6 +559,7 @@ export function createOnboardingTools({
    })
   }else{
    const info=await comfyObjectInfo(baseUrl)
+   if(info.ok)objectInfo=info.data
    if(!info.ok){
     items.push({
      key:'nodes',title:'节点',status:'warn',ok:false,summary:info.error,detail:'',
@@ -591,14 +594,22 @@ export function createOnboardingTools({
   const dirs=directories()
   const modelRootCount=dirs.model.base.length+dirs.model.lora.length
   const modelRootsComplete=dirs.model.base.length>0&&dirs.model.lora.length>0
-  const modelOk=modelRootCount>0&&models.length>0
+  // "登记了模型"不等于"能出图"：连上 ComfyUI 后逐个系列核对底模、编码器和 VAE。
+  let readiness=[]
+  if(objectInfo&&models.length&&typeof familyReadiness==='function'){
+   try{readiness=familyReadiness(objectInfo)}catch{readiness=[]}
+  }
+  const readyFamilies=readiness.filter(item=>item.ready).map(item=>item.label)
+  const blocked=readiness.length>0&&!readyFamilies.length
+  const modelOk=modelRootCount>0&&models.length>0&&!blocked
   items.push({
-   key:'models',title:'模型',status:modelRootCount?(models.length?'ok':'warn'):'error',ok:modelOk,
+   key:'models',title:'模型',status:modelRootCount?(models.length&&!blocked?'ok':'warn'):'error',ok:modelOk,
    summary:modelRootCount
-    ?(models.length?`已登记 ${models.length} 个模型`:modelRootsComplete?'模型目录已配置，尚未扫描到模型':'模型目录还未配全（底模与 LoRA 各需至少一个目录）')
+    ?(models.length?`已登记 ${models.length} 个模型${blocked?'，但还没有一个系列能出图':readyFamilies.length?`，可以出图：${readyFamilies.join('、')}`:''}`:modelRootsComplete?'模型目录已配置，尚未扫描到模型':'模型目录还未配全（底模与 LoRA 各需至少一个目录）')
     :'还没有配置模型目录',
-   detail:modelRootCount?`底模 ${dirs.model.base.length} 个目录 · LoRA ${dirs.model.lora.length} 个目录`:'',
-   fix:modelRootCount?(models.length?null:modelRootsComplete
+   detail:blocked?readiness.map(item=>`${item.label}：${item.reason}`).join('；')
+    :modelRootCount?`底模 ${dirs.model.base.length} 个目录 · LoRA ${dirs.model.lora.length} 个目录`:'',
+   fix:modelRootCount?(models.length?(blocked?{label:'重新扫描模型',action:'scan-models',hint:'补齐缺少的文件后重新扫描'}:null):modelRootsComplete
     ?{label:'重新扫描模型',action:'scan-models',hint:'扫描完成后模型卡片才会出现'}
     :{label:'补齐模型目录',action:'add-model-dir',hint:'在下方「资源目录」里把底模与 LoRA 目录都添加上'}):
     {label:'添加模型目录',action:'add-model-dir',hint:'在下方「资源目录」里添加底模与 LoRA 文件夹'},

@@ -19,7 +19,7 @@ import {
   normalizeAccelIntent,
   templateAcceleration,
 } from './b3-plan.mjs'
-import { modelRoleOfName } from './b2-lora-adapt.mjs'
+import { findBaseNode, hasInstalledAccelerator, modelRoleOfName, rankBaseNames } from './b2-lora-adapt.mjs'
 
 const POSITIVE = new Set(['adopted', 'kept', 'positive', 'recommended', 'recommend', 'works', 'good', 'prefer', 'preferred', 'useful', '有效', '推荐', '正例', '好评'])
 const NEGATIVE = new Set(['rejected', 'reject', 'negative', 'avoid', 'fails', 'fail', 'bad', 'counterexample', 'veto', '反例', '负例', '避免', '无效', '不推荐', '踩坑'])
@@ -408,8 +408,10 @@ function rankSelections({
   const candidates = []
   const coldCandidates = []
   let skippedNativeTurbo = false
+  // 只有还有别的底模可选时才跳过 Turbo；Turbo 是本机唯一的底模时照常使用。
+  const onlyTurbo = baseModels.every(base => base.id !== templateBase?.id && isNativeTurboBase(base))
   for (const base of baseModels) {
-    if (templateHasAccelerator && base.id !== templateBase?.id
+    if (templateHasAccelerator && !onlyTurbo && base.id !== templateBase?.id
         && isNativeTurboBase(base)
         && !(allowMossTurboOffload && isMossNativeTurboBase(base))) {
       skippedNativeTurbo = true
@@ -497,7 +499,7 @@ function rankSelections({
   }
   candidates.sort((left, right) => right.score - left.score
     || Number(right.selection !== null) - Number(left.selection !== null)
-    || String(left.selection?.baseId ?? left.actualBaseId).localeCompare(String(right.selection?.baseId ?? right.actualBaseId))
+    || baseModels.findIndex(base => base.id === left.actualBaseId) - baseModels.findIndex(base => base.id === right.actualBaseId)
     || JSON.stringify(left.selection?.loras ?? []).localeCompare(JSON.stringify(right.selection?.loras ?? [])))
   const best = candidates[0] ?? null
   return best ? {...best, skippedNativeTurbo} : (skippedNativeTurbo ? {skippedNativeTurbo} : null)
@@ -572,11 +574,15 @@ export function chooseFamilyPlan({
     const family = candidate.family
     if (!FAMILY_NAMES.includes(family)) continue
     const summary = feedbackSummary(feedback, family)
-    const baseModels = profiles
+    const acceleratorInstalled = hasInstalledAccelerator(profiles, family)
+    const eligible = profiles
       .filter(model => model.kind === 'base' && model.available === true && model.family === family && modelRoleOfName(model.name) === 'base')
-      .sort((left, right) => Number(right.id === candidate.baseModel?.id) - Number(left.id === candidate.baseModel?.id) || left.id.localeCompare(right.id))
+    // 同分时的先后就是这个顺序，与 localizeTemplate 给网页和提交选底模用的是同一套规则。
+    const baseModels = rankBaseNames([...new Set(eligible.map(model => model.name))], findBaseNode(candidate.template?.entry?.workflow)?.name, {acceleratorInstalled})
+      .flatMap(name => eligible.filter(model => model.name === name))
     const basePool = baseModels.length ? baseModels : [candidate.baseModel].filter(Boolean)
-    const templateHasAccelerator = templateFixedAccelerators(candidate.template, profiles).length > 0
+    // 模板写着加速 LoRA、本机却没装时，不存在重复加速，不必因此避开 Turbo 底模。
+    const templateHasAccelerator = acceleratorInstalled && templateFixedAccelerators(candidate.template, profiles).length > 0
     const allowMossTurboOffload = family === 'moss' && familyWorkflowFamily(candidate.id) === 'moss'
     let bestSelection = null
     if (basePool.length) {

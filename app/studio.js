@@ -8,7 +8,7 @@ import {localService,resolveComfyUrl,ensureDataDir,createOnboardingTools} from '
 import {helpers} from './assist.js'
 import {sample} from './progress.js'
 import {describe,configure,checkLoras} from './loras.js'
-import {adaptWorkflow, describeMissingFiles, dropMissingAccelerators} from './lib/b2-lora-adapt.mjs'
+import {adaptWorkflow, adaptiveSteps, comfyComponents, describeMissingFiles, findBaseNode, graphLoraRows, bindComponents, localizeTemplate, modelRoleOfName, settleSampling} from './lib/b2-lora-adapt.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -2496,6 +2496,81 @@ export function studio({
  function entries(){
   return workflowEntries().map(({entry,...view})=>view)
  }
+ // ComfyUI 能加载的文本编码器与 VAE；没连上过时为 null，适配退回本机模型档案。
+ let loaderFiles=null
+ let loaderFilesPending=null
+ async function refreshLoaderFiles(waitMs=5000,force=false){
+  if(typeof client?.objectInfo!=='function')return
+  // 只读取，不顺带拉起 ComfyUI；失败就沿用上一次的名单，规划仍可继续。
+  // 等待有上限，请求本身不中断：节点多的 ComfyUI 第一次回得慢，晚到的结果留给下一次。
+  if(force||!loaderFilesPending){
+   const own=client.objectInfo(force,{skipEnsure:true})
+    .then(info=>{if(loaderFilesPending===own)loaderFiles=comfyComponents(info)}).catch(()=>{})
+    .finally(()=>{if(loaderFilesPending===own)loaderFilesPending=null})
+   loaderFilesPending=own
+  }
+  let timer
+  await Promise.race([loaderFilesPending,new Promise(resolve=>{timer=setTimeout(resolve,waitMs)})])
+  clearTimeout(timer)
+ }
+ function missingFilesError(missing,family){
+  return Object.assign(Error(describeMissingFiles(missing,modelList(),{family})),{missingFiles:true})
+ }
+ // 规划与提交入口用：先同步 ComfyUI 的可选列表。报缺文件而名单来自缓存时，强制重读一次
+ // 再试，这样用户补上文件后立刻重试就能成功，不用等缓存过期。
+ async function withLoaderFiles(action){
+  await refreshLoaderFiles()
+  try{return await action()}
+  catch(e){
+   if(!e?.missingFiles||client?.lastInfoWasCached!==true)throw e
+   await refreshLoaderFiles(5000,true)
+   return action()
+  }
+ }
+ function selectedBaseName(selection,family){
+  const model=selection&&modelList().find(item=>item.id===selection.baseId)
+  return model?.kind==='base'&&model.available&&model.family===family&&modelRoleOfName(model.name)==='base'?model.name:''
+ }
+ // `graph` 用来看最终生效的底模与 LoRA；`target` 是要写入步数的图，默认同一张。
+ function settleSteps(graph,slots,family,requestedSteps,target=graph){
+  const decision=adaptiveSteps({
+   family,rows:graphLoraRows(graph).filter(row=>row.strength!==0),baseName:findBaseNode(graph)?.name??'',
+   requested:requestedSteps,models:modelList(),
+  })
+  return settleSampling({workflow:target,slots,family,decision}).slots
+ }
+ // 网页档案用：模板换成本机文件后的样子。缺编码器或 VAE 的系列不列出来，免得选了才报错；
+ // 还没连上过 ComfyUI 时无从核对，照常列出。
+ function localTemplates(){
+  if(!modelActive())return workflowEntries()
+  return workflowEntries().flatMap(item=>{
+   const family=familyWorkflowFamily(item.id)
+   if(!family||!record(item.entry?.workflow))return [item]
+   let local
+   try{
+    local=localizeTemplate({
+     workflow:item.entry.workflow,slots:item.entry.surface.inputs,family,models:modelList(),components:loaderFiles,
+     ...(Number.isInteger(item.entry.meta?.savedConfig?.steps)?{requestedSteps:item.entry.meta.savedConfig.steps}:{}),
+    })
+   }catch{return [item]}
+   const {workflow,slots,adaptation}=local
+   if(adaptation.missing.some(entry=>['clip','vae'].includes(entry.role)&&!entry.unverified))return []
+   return [{...item,localized:true,entry:{...item.entry,workflow,surface:{...item.entry.surface,inputs:slots}}}]
+  })
+ }
+ // 自检用：每个文生图系列在这台机器上能不能直接出图，不能则说明缺什么。
+ function familyReadiness(objectInfo){
+  const components=comfyComponents(objectInfo),models=modelList(),labels={krea2:'Krea 2',moss:'MOSS',qwen:'Qwen'}
+  return workflowEntries().flatMap(({id,entry})=>{
+   const family=familyWorkflowFamily(id)
+   if(!labels[family]||!record(entry?.workflow))return []
+   let missing
+   try{missing=adaptWorkflowFn({workflow:entry.workflow,family,models,components}).missing.filter(item=>item.role!=='accelerator')}
+   catch{return []}
+   const reason=missing.map(item=>item.role==='base'?`没有 ${labels[family]} 底模`:describeMissingFiles([item],models,{family})).join('，')
+   return [{family,label:labels[family],ready:!missing.length,reason}]
+  })
+ }
  function composePlan(input,names){
   const {id,hash,prompt,effectivePrompt,negative='',count=1,seed=null,loras,width,height,steps}=input
   const templates=workflowEntries()
@@ -2562,8 +2637,7 @@ export function studio({
    entry=sourced
   }
   entry=exposeSize(entry,width,height)
-  const original=structuredClone(entry.workflow)
-  let workflow=original
+  let workflow=structuredClone(entry.workflow)
   let slots=structuredClone(entry.surface.inputs)
   // Architecture-adaptive backbone: bind the template's loaders to the local
   // files of the same architecture and pick a LoRA-appropriate step count.
@@ -2579,19 +2653,22 @@ export function studio({
   const speedSteps=input.speed!==undefined||steps!==undefined
    ?(steps!==undefined?steps:adjustStepsForSpeed({steps:templateAccel?.steps,speed:speedMode,accelerated:templateAccel?.accelerated===true}))
    :undefined
-  if(adaptFamily&&typeof adaptWorkflowFn==='function'&&modelActive()){
+  // 用户另存工作流时选定的步数同样是明确的选择，不能被系列的默认步数盖掉。
+  const requestedSteps=speedSteps??(Number.isInteger(entry?.meta?.savedConfig?.steps)?entry.meta.savedConfig.steps:undefined)
+  let degraded=false
+  if(adaptFamily&&modelActive()){
    try{
-    const adapted=adaptWorkflowFn({
-     workflow,slots,family:adaptFamily,models:modelList(),
-     ...(speedSteps!==undefined&&speedSteps!==null?{requestedSteps:speedSteps}:{}),
+    const local=localizeTemplate({
+     workflow,slots,family:adaptFamily,models:modelList(),components:loaderFiles,
+     baseName:selectedBaseName(requested,adaptFamily),
+     ...(requestedSteps!==undefined?{requestedSteps}:{}),
     })
-    if(record(adapted)&&record(adapted.workflow)&&Array.isArray(adapted.slots)){
-     workflow=adapted.workflow
-     slots=adapted.slots
-     adaptation=adapted
-    }
+    ;({workflow,slots,adaptation,degraded}=local)
    }catch{adaptation=null}
   }
+  // 后面的绑定与槽位核对都以适配后的模板为准，否则步数、编码器和 VAE 会被模板里
+  // 作者自己的文件名与加速步数盖回去。
+  const localEntry={...entry,workflow,surface:{...entry.surface,inputs:slots}}
   const args={prompt:actualPrompt.trim(),seed:seed??randomInt(4294967292)}
   if(negative&&found.negative)args[found.negative]=negative
   let pinned=null
@@ -2612,7 +2689,7 @@ export function studio({
    // 受保护加速件占满可写槽位的模板（studio23-krea2/moss）也要能写 1 个普通 LoRA：
    // 只要锁定选择里有普通 LoRA 就交给 expandSlots / bindSelection 重建原生链。
    const source=explicit&&requested.loras.length>=1
-    ?expandSlots({graph:original,selection:requested,models:modelList()}):original
+    ?expandSlots({graph:workflow,selection:requested,models:modelList()}):workflow
    const chosen=modelChoice(source,args.prompt,explicit?requested:null,evidence)
    pinned=chosen.selection===null?null:normalizeSelection(chosen.selection)
    if(!plannedReasons){
@@ -2622,37 +2699,26 @@ export function studio({
    if(pinned!==null&&loras!==undefined)throw Error('手动 LoRA 修改与自动模型绑定冲突，请明确锁定模型或恢复手动参数')
    if(pinned!==null){
     workflow=structuredClone(chosen.graph)
-    slots=modelSlotsOnly(entry,workflow)
+    slots=modelSlotsOnly(localEntry,workflow)
+    // 模型服务可能换了底模：步数按最终的底模与 LoRA 重算，不沿用适配时的结论。
+    if(adaptation)slots=settleSteps(workflow,slots,adaptFamily,requestedSteps)
+    // 锁定的底模在适配时就已换好，绑定器看不到这次改动，补记到变更清单里。
+    const swapped=plannedChanges?null:adaptation?.changes?.find(item=>item.role==='base')
+    if(swapped)modelChanges.unshift({nodeId:swapped.nodeId,classType:workflow[swapped.nodeId]?.class_type,field:swapped.field,before:swapped.from,after:swapped.to})
    }
   }
-  // 加速件缺失是可降级的（B-08）：底模/CLIP/VAE 缺失仍然报错，加速件缺失则剪掉
-  // 缺失的加速节点、沿用 adaptWorkflow 已写入的常规步数，并把降级状态写进计划。
-  const adaptationMissing=Array.isArray(adaptation?.missing)?adaptation.missing.filter(item=>record(item)):[]
-  const blockingMissing=adaptationMissing.filter(item=>item.role!=='accelerator')
-  const optionalMissing=adaptationMissing.filter(item=>item.role==='accelerator')
-  let degraded=false
-  if(pinned===null&&adaptationMissing.length){
-   if(blockingMissing.length)throw Error(describeMissingFiles(blockingMissing,modelList(),{family:adaptFamily}))
-   if(optionalMissing.length){
-    const dropped=dropMissingAccelerators(workflow,optionalMissing.map(item=>item.name))
-    if(dropped.dropped.length){
-     workflow=dropped.workflow
-     degraded=true
-     // 被剪掉的加速节点不再有参数槽位，避免把变量写进不存在的节点。
-     const liveNodes=new Set(Object.keys(workflow))
-     slots=slots.filter(slot=>{
-      const targets=slot?.bind===undefined?[]:Array.isArray(slot.bind)?slot.bind:[slot.bind]
-      return targets.every(target=>liveNodes.has(String(target).split('.')[0]))
-     })
-    }
-   }
-  }
+  // 底模/CLIP/VAE 缺失必须在提交前说清楚；锁定了底模的方案同样要检查编码器和 VAE。
+  // ComfyUI 没连上、无从核对的（unverified）不拦：提交时会先启动它，再核对一次。
+  const blockingMissing=(adaptation?.missing??[]).filter(item=>item.role!=='accelerator'&&!item.unverified&&!(item.role==='base'&&pinned!==null))
+  if(blockingMissing.length)throw missingFilesError(blockingMissing,adaptFamily)
   const parameters=applyRenderParameters(slots,args,{width,height,steps})
   if(localEdit){
    if(slots.some(slot=>slot.name==='width'))args.width=localEdit.width
    if(slots.some(slot=>slot.name==='height'))args.height=localEdit.height
   }
   selected=configure(workflow,slots,args,loras,names)
+  // 手动把加速 LoRA 关掉或打开后，步数要跟着最终的图走。
+  if(adaptation&&loras!==undefined)slots=settleSteps(applyVariables(workflow,slots,args).workflow,slots,adaptFamily,requestedSteps,workflow)
   const effective=applyVariables(workflow,slots,args).workflow
   if(pinned!==null){
    const remaining=bindSelection({graph:effective,models:modelList(),selection:pinned})
@@ -2670,7 +2736,7 @@ export function studio({
     throw Error('底模与加载器的对应关系不明确，请核对 CheckpointLoaderSimple 和 UNETLoader 的模型文件')
    }
    selected=boundLoras(effective)
-   const projected=modelSlotsOnly(entry,effective)
+   const projected=modelSlotsOnly(localEntry,effective)
    if(projected.length!==slots.length)throw Error('最终提交图与预检参数槽位不一致，已拒绝')
   }
   checkLoras(selected,effective.steps??effective.ks_steps)
@@ -2760,6 +2826,18 @@ export function studio({
    if(service){
     j.stage='连接或启动 ComfyUI';save()
     await service.ready()
+   }
+   // 规划时 ComfyUI 可能还没启动：现在拿它的可选列表把编码器和 VAE 最后核对一次。
+   const componentFamily=p.family??familyWorkflowFamily(p.id)
+   if(componentFamily&&modelActive()){
+    await refreshLoaderFiles(30000)
+    if(loaderFiles){
+     const bind=()=>bindComponents({workflow:p.workflow,slots:p.slots,family:componentFamily,models:modelList(),components:loaderFiles})
+     let bound=bind()
+     if(bound.missing.length&&client.lastInfoWasCached===true){await refreshLoaderFiles(30000,true);bound=bind()}
+     if(bound.missing.length)throw missingFilesError(bound.missing,componentFamily)
+     p={...p,workflow:bound.workflow,slots:bound.slots}
+    }
    }
    fs.mkdirSync(outputDir,{recursive:true})
    let executionWorkflow=p.workflow
@@ -3048,7 +3126,7 @@ export function studio({
   })
   // root 是工作室 API 的正式属性：handler 通过它定位 references 等数据目录。
   // 外部（local.js / index.js）仍可以补丁赋值，但直接 handler(studio({root}), ...) 也不会再回退。
-  const studioApi={...helpers(atlasDir,skills,fetch,root),root,entries,search,sources,historicalImage:memory.historicalImage,projects:()=>[...new Set(['studio',...jobs.map(j=>j.project||'studio'),...memory.projects()])],models:()=>displayedModels(),authorImage,scanModels,modelScanState,registerMask:bytes=>registerMask(root,bytes),close,discoverClosed,prepare,prepareAuto,preflight,review,reconcile,start,select,image,vision:visionRoute,evaluateVision,research:research.research,researchTick:research.tick,closeResearchAuto:research.closeAuto,researchAutoEnabled:()=>research.autoEnabled,discover:discovery.discover,iterate:iteration.iterate,iterateTick:iteration.tick,iterateCompare:iteration.compare,resolvePlan:({planId,session}={})=>memory.resolve(planId,session),state:()=>({busy,jobs})}
+  const studioApi={...helpers(atlasDir,skills,fetch,root),root,entries,search,sources,historicalImage:memory.historicalImage,projects:()=>[...new Set(['studio',...jobs.map(j=>j.project||'studio'),...memory.projects()])],models:()=>displayedModels(),authorImage,scanModels,modelScanState,registerMask:bytes=>registerMask(root,bytes),close,discoverClosed,prepare,prepareAuto,preflight,review,reconcile,start,select,image,vision:visionRoute,evaluateVision,research:research.research,researchTick:research.tick,closeResearchAuto:research.closeAuto,researchAutoEnabled:()=>research.autoEnabled,discover:discovery.discover,iterate:iteration.iterate,iterateTick:iteration.tick,iterateCompare:iteration.compare,refreshLoaderFiles,withLoaderFiles,familyReadiness,resolvePlan:({planId,session}={})=>memory.resolve(planId,session),state:()=>({busy,jobs})}
   const v2Routes=routing(root,dshVision)
   const reviewer=createDailyReviewer({root,dshVision:configureReviewer(v2Routes,dshVision)})
   studioApi.dailyInspection=()=>{
@@ -3184,7 +3262,7 @@ export function studio({
     try{return gallery?.close?.()}catch{}
    },
   }
-  studioApi.c2Profiles=()=>buildProfiles({adapt:true,templates:workflowEntries(),models:displayedModels(),successfulJobs:jobs.filter(j=>j.images?.length>0&&!j.error)})
+  studioApi.c2Profiles=()=>buildProfiles({adapt:true,templates:localTemplates(),models:displayedModels(),successfulJobs:jobs.filter(j=>j.images?.length>0&&!j.error)})
   studioApi.c2Enhance=data=>enhancePrompt(data,v2Routes.ai,skills)
   studioApi.gallery=galleryApi
   async function upscaleEngine(){
@@ -3218,6 +3296,7 @@ export function studio({
    service,
    comfyUrl:()=>client?.baseUrl||resolveComfyUrl(),
    modelList:()=>modelList(),
+   familyReadiness,
    workflowClasses:()=>{
     const entries=workflowEntries()
     const classes=new Set()
