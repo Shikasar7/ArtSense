@@ -720,6 +720,11 @@ export function studio({
    return record(state)?state:null
   }catch{return null}
  }
+ // 用户主动移除模型目录：在旧服务关闭前，把只属于该目录的模型标成不可用。
+ function releaseModelRoot(change){
+  if(models!==undefined||!modelActive())return
+  ensureModels().releaseRoot?.(change)
+ }
  // 目录配置变更后重读 model-roots.json：丢弃旧模型服务缓存，下一次访问按新目录重建，
  // 无需重启工作台；注入的模型服务由宿主管理，保持不动。
  function reloadModelRoots(){
@@ -3229,6 +3234,7 @@ export function studio({
     }
     return {count:entries.length,classes:[...classes].sort()}
    },
+   onModelDirRemoved:releaseModelRoot,
    onModelDirsChanged:reloadModelRoots,
    onGalleryDirsChanged:resetGalleryRuntime,
   })

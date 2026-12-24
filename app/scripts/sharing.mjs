@@ -3,6 +3,7 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {resolveDataDir} from '../service.js'
+import {removeFileSync} from '../lib/fs-remove.mjs'
 
 // Local operator control only. Never exposed as a chat action.
 export function sharing(root,action='status'){
@@ -18,7 +19,7 @@ export function sharing(root,action='status'){
   try{
    fs.writeFileSync(temp,JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600})
    fs.renameSync(temp,file)
-  }finally{fs.rmSync(temp,{force:true})}
+  }finally{removeFileSync(temp,{force:true})}
  }
  return config.shareTechnical===undefined||config.shareTechnical===true
 }

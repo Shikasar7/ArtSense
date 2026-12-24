@@ -822,6 +822,38 @@ export function createModelService({ root, roots } = {}) {
     };
   }
 
+  /**
+   * 用户主动移除一个模型根目录后，把只属于它的模型标成不可用。
+   *
+   * verifyPreviousScope 会在"旧模型不在当前目录范围内"时中止扫描，用来防止目录
+   * 意外丢失时清空档案；主动移除是明确意图，所以在移除那一刻就如实更新档案，
+   * 保护本身保持不变。同一文件若还在其他已配置目录里则继续可用，名字改用那边的。
+   */
+  function releaseRoot({ kind, dir, remaining = [] } = {}) {
+    ensureOpen();
+    if (!KINDS.includes(kind) || typeof dir !== 'string' || !dir.trim() || !Array.isArray(remaining)) {
+      throw new ServiceFailure('invalid_roots', '移除模型目录的参数无效');
+    }
+    const aliasesOf = (file) => remaining.filter((root) => isWithin(root, file)).map((root) => {
+      const lexical = path.relative(path.resolve(root), path.resolve(file));
+      const inside = lexical && !lexical.startsWith('..') && !path.isAbsolute(lexical);
+      return normalizedName(inside ? lexical : path.relative(canonicalRoot(root), path.resolve(file)));
+    });
+    const affected = catalog.list()
+      .filter((model) => model.kind === kind && model.available && model.paths.some((file) => isWithin(dir, file)))
+      .map((model) => {
+        const kept = model.paths.filter((file) => aliasesOf(file).length > 0);
+        return {
+          id: model.id, sha256: model.sha256, kind: model.kind, family: model.family,
+          name: kept.flatMap(aliasesOf).sort()[0] ?? model.name,
+          available: kept.length > 0, paths: kept.length ? kept : model.paths,
+          tags: model.tags, triggerWords: model.triggerWords, source: model.source,
+        };
+      });
+    if (affected.length) catalog.sync(affected, { markMissing: false });
+    return { released: affected.filter((model) => !model.available).length };
+  }
+
   function close() {
     if (!open) return;
     open = false;
@@ -841,6 +873,7 @@ export function createModelService({ root, roots } = {}) {
     list: listWithProvisional,
     scan,
     choose,
+    releaseRoot,
     close,
     // 渐进扫描进度：前端 / MCP 轮询这个接口即可展示"已入库 / 待算指纹"。
     scanState: () => publicScanState(scanStateFor(queueKey)),

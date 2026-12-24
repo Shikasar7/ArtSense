@@ -14,6 +14,7 @@ import {bindSelection} from '../lib/p2-binding.mjs'
 import {FAMILY_STEP_PROFILE} from '../lib/b2-lora-adapt.mjs'
 import {classifyModels} from '../lib/family-catalog.mjs'
 import {crossSceneRecallWeight, graphAcceleration} from '../lib/b3-plan.mjs'
+import {removeFileSync} from '../lib/fs-remove.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const APP_ROOT = path.resolve(HERE, '..')
@@ -218,7 +219,8 @@ test('B-01 局部改图不传 family 时按本机可用系列顺序解析，不�
     const {app, root} = mountStudio({models: all})
     try {
       for (const file of row.drop) {
-        fs.rmSync(path.join(root, 'workflows', file), {force: true})
+        // 文件名含中文，不能用 fs.rmSync（见 lib/fs-remove.mjs）。
+        removeFileSync(path.join(root, 'workflows', file), {force: true})
       }
       const plan = app.prepare(localEditRequest(root))
       assert.notEqual(plan.ok, false, `${row.label}：prepare 不应返回阻塞结果`)

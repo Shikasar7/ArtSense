@@ -16,6 +16,7 @@ import {
   sanitizeId,
 } from '../engine/workflow.js'
 import {publicHttpsSource} from './author-library.mjs'
+import {removeTreeSync} from './fs-remove.mjs'
 import {scanModels as scanModelFiles} from './p2-scan.mjs'
 
 const STORE_VERSION = 1
@@ -2333,7 +2334,7 @@ function copyIntoArchive(root, targetFiles, archiveId, kind) {
 
 function removeOriginalFiles(targetFiles) {
   if (targetFiles.kind === 'skill') {
-    fs.rmSync(targetFiles.targetPath, {recursive: true, force: false})
+    removeTreeSync(targetFiles.targetPath)
     return
   }
   for (const file of targetFiles.files) {
@@ -2405,7 +2406,7 @@ function restoreArchiveRecord(ctx, record) {
       fs.renameSync(temporary, destination)
     } catch (error) {
       try {
-        fs.rmSync(temporary, {recursive: true, force: true})
+        removeTreeSync(temporary, {force: true})
       } catch {}
       throw error
     }
@@ -2478,7 +2479,7 @@ function completeArchiveRestore(ctx, archiveId) {
   record.restoredAt = record.updatedAt
   saveRemoved(ctx.root, removed)
   try {
-    fs.rmSync(archiveDirectory(ctx.root, archiveId), {recursive: true, force: true})
+    removeTreeSync(archiveDirectory(ctx.root, archiveId), {force: true})
   } catch {}
   return true
 }
@@ -2545,7 +2546,7 @@ function reconcileRemovingRecords(ctx) {
   if (dirty) saveRemoved(ctx.root, removed)
   for (const archiveId of cleanup) {
     try {
-      fs.rmSync(archiveDirectory(ctx.root, archiveId), {recursive: true, force: true})
+      removeTreeSync(archiveDirectory(ctx.root, archiveId), {force: true})
     } catch {}
   }
 }
@@ -2563,7 +2564,7 @@ function cleanupOldStaging(root) {
     const full = path.join(staging, name)
     try {
       const stat = fs.lstatSync(full)
-      if (stat.mtimeMs < cutoff) fs.rmSync(full, {recursive: true, force: true})
+      if (stat.mtimeMs < cutoff) removeTreeSync(full, {force: true})
     } catch {}
   }
 }
@@ -2710,7 +2711,7 @@ function executeImport(ctx, plan) {
       }
     } finally {
       try {
-        fs.rmSync(stageDirectory, {recursive: true, force: true})
+        removeTreeSync(stageDirectory, {force: true})
       } catch {}
     }
   }
@@ -2760,7 +2761,7 @@ function executeImport(ctx, plan) {
       }
       if (existingSkillFingerprint(ctx.root, operation.target.skillId) !== operation.target.fingerprint) {
         try {
-          fs.rmSync(destination, {recursive: true, force: true})
+          removeTreeSync(destination, {force: true})
         } catch {}
         if (archivedReplacement) {
           try {
@@ -2782,7 +2783,7 @@ function executeImport(ctx, plan) {
       }
     } finally {
       try {
-        fs.rmSync(stageDirectory, {recursive: true, force: true})
+        removeTreeSync(stageDirectory, {force: true})
       } catch {}
     }
   }
@@ -2830,7 +2831,7 @@ function executeDelete(ctx, plan, data) {
   if (!record || record.status !== 'removed') reject('归档记录不可删除')
   verifyArchiveIntegrity(ctx.root, record)
   const directory = archiveDirectory(ctx.root, record.id)
-  fs.rmSync(directory, {recursive: true, force: true})
+  removeTreeSync(directory, {force: true})
   record.status = 'deleted'
   record.updatedAt = new Date().toISOString()
   record.deletedAt = record.updatedAt

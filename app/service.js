@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url'
 import {ComfySupervisor,encodeWindowsCmdArg,probe} from './engine/comfy.js'
 import {galleryDirectoryStatus} from './lib/gallery-sources.mjs'
 import {writeJsonAtomic} from './lib/util.mjs'
+import {removeFileSync} from './lib/fs-remove.mjs'
 
 export const DEFAULT_COMFYUI_URL='http://127.0.0.1:8188'
 export const DEFAULT_DATA_DIR=fileURLToPath(new URL('./local-data/',import.meta.url))
@@ -346,6 +347,7 @@ export function createOnboardingTools({
  modelList=()=>[],
  workflowClasses=null,
  comfyUrl,
+ onModelDirRemoved,
  onModelDirsChanged,
  onGalleryDirsChanged
 }={}){
@@ -363,9 +365,9 @@ export function createOnboardingTools({
    const probe=path.join(dataRoot,`.artsense-write-probe-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
    try{
     fs.writeFileSync(probe,'ok',{flag:'wx',mode:0o600})
-    fs.rmSync(probe,{force:true})
+    removeFileSync(probe)
    }finally{
-    try{fs.rmSync(probe,{force:true})}catch{}
+    try{removeFileSync(probe,{force:true})}catch{}
    }
    ok=true
   }catch{ok=false}
@@ -471,7 +473,12 @@ export function createOnboardingTools({
    const column=kind==='model-base'?'base':'lora'
    const target=position(config[column],index,dir?normalizeLoosePath(dir):null)
    if(target<0)throw Error('要移除的模型目录不存在')
-   config[column].splice(target,1)
+   const [removedDir]=config[column].splice(target,1)
+   // 用户主动移除目录：先把只属于它的模型标成不可用，再写配置、重建模型服务。
+   // 否则下次扫描会把它们当成"目录意外丢失"而整次中止。这一步失败就不移除：
+   // 配置一旦先写掉，用户便没有机会重试了。
+   try{onModelDirRemoved?.({kind:column,dir:removedDir,remaining:config[column]})}
+   catch{throw Error('模型档案暂时无法更新，目录未移除，请稍后重试')}
    writeModelRoots(config)
    try{onModelDirsChanged?.()}catch{}
   }
